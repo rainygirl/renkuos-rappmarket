@@ -71,6 +71,15 @@ enum StringKey {
 	kBundleInstallButton,
 	kOKButton,
 	kAddingRepo,           // "Adding the repository %s..." (install log)
+	kSigChecking,          // install log, before a job
+	kSigVerified,          // status line under the list
+	kSigFailed,            // status line under the list
+	kSigFailedAlert,       // "...%s could not be verified:\n%s..." -- repo, reason
+	kSigReasonDownload,
+	kSigReasonSignature,
+	kSigReasonIndex,
+	kSigReasonFile,        // "The downloaded %s does not match..." -- file name
+	kStopped,              // "%s: not changed." -- a job that was refused
 	kStringCount
 };
 
@@ -136,6 +145,15 @@ static const char* kTable[kStringCount][6] = {
 	/* kBundleInstallButton */ {"Install all", "모두 설치", "すべてインストール", "Installa tutto", "Tout installer", "Instalar todo"},
 	/* kOKButton            */ {"OK", "확인", "OK", "OK", "OK", "Aceptar"},
 	/* kAddingRepo          */ {"Adding the repository %s...", "%s 저장소를 추가하는 중...", "リポジトリ %s を追加中...", "Aggiunta del repository %s...", "Ajout du dépôt %s...", "Añadiendo el repositorio %s..."},
+	/* kSigChecking         */ {"Checking the repository signature...", "저장소 서명 확인 중...", "リポジトリの署名を確認中...", "Verifica della firma del repository...", "Vérification de la signature du dépôt...", "Comprobando la firma del repositorio..."},
+	/* kSigVerified         */ {"Repository signature verified", "저장소 서명 확인됨", "リポジトリの署名を確認済み", "Firma del repository verificata", "Signature du dépôt vérifiée", "Firma del repositorio verificada"},
+	/* kSigFailed           */ {"Repository signature check failed", "저장소 서명 확인 실패", "リポジトリの署名を確認できません", "Verifica della firma del repository non riuscita", "Échec de la vérification de la signature du dépôt", "Falló la comprobación de la firma del repositorio"},
+	/* kSigFailedAlert      */ {"The package repository %s could not be verified:\n%s\n\nNothing was installed or changed.", "패키지 저장소 %s을(를) 검증할 수 없습니다:\n%s\n\n아무것도 설치하거나 변경하지 않았습니다.", "パッケージリポジトリ %s を検証できませんでした:\n%s\n\n何もインストール・変更していません。", "Impossibile verificare il repository di pacchetti %s:\n%s\n\nNon è stato installato né modificato nulla.", "Le dépôt de paquets %s n'a pas pu être vérifié :\n%s\n\nRien n'a été installé ni modifié.", "No se pudo verificar el repositorio de paquetes %s:\n%s\n\nNo se ha instalado ni cambiado nada."},
+	/* kSigReasonDownload   */ {"Its signed package list (SHA256SUMS) could not be downloaded.", "서명된 패키지 목록(SHA256SUMS)을 내려받을 수 없습니다.", "署名付きパッケージ一覧 (SHA256SUMS) をダウンロードできませんでした。", "Impossibile scaricare l'elenco firmato dei pacchetti (SHA256SUMS).", "Sa liste de paquets signée (SHA256SUMS) n'a pas pu être téléchargée.", "No se pudo descargar su lista de paquetes firmada (SHA256SUMS)."},
+	/* kSigReasonSignature  */ {"Its package list is not signed with the R AppMarket key.", "패키지 목록이 R AppMarket 키로 서명되어 있지 않습니다.", "パッケージ一覧が R AppMarket の鍵で署名されていません。", "L'elenco dei pacchetti non è firmato con la chiave di R AppMarket.", "Sa liste de paquets n'est pas signée avec la clé de R AppMarket.", "Su lista de paquetes no está firmada con la clave de R AppMarket."},
+	/* kSigReasonIndex      */ {"The package index pkgman would use is not the signed one, even after a refresh.", "pkgman이 사용할 패키지 색인이 새로 고친 뒤에도 서명된 것과 다릅니다.", "pkgman が使うパッケージインデックスが、更新後も署名されたものと一致しません。", "L'indice dei pacchetti che pkgman userebbe non è quello firmato, nemmeno dopo un aggiornamento.", "L'index des paquets que pkgman utiliserait n'est pas celui qui est signé, même après une actualisation.", "El índice de paquetes que usaría pkgman no es el firmado, ni siquiera tras actualizar."},
+	/* kSigReasonFile       */ {"The downloaded %s does not match the signed package list.", "내려받은 %s이(가) 서명된 패키지 목록과 일치하지 않습니다.", "ダウンロードした %s が署名付きパッケージ一覧と一致しません。", "Il file scaricato %s non corrisponde all'elenco firmato dei pacchetti.", "Le fichier téléchargé %s ne correspond pas à la liste de paquets signée.", "El archivo descargado %s no coincide con la lista de paquetes firmada."},
+	/* kStopped             */ {"%s: not changed.", "%s: 변경하지 않음.", "%s: 変更していません。", "%s: nessuna modifica.", "%s : aucun changement.", "%s: sin cambios."},
 };
 
 static const char* kLanguageCodes[6] = {"en", "ko", "ja", "it", "fr", "es"};
@@ -189,6 +207,17 @@ TFInt(StringKey key, int value)
 	BString valueStr;
 	valueStr << value;
 	result.ReplaceFirst("%d", valueStr);
+	return result;
+}
+
+// Replaces the first two "%s" placeholders, in order (the same rule as
+// TFInt2 for every translation).
+inline BString
+TF2(StringKey key, const char* arg1, const char* arg2)
+{
+	BString result(T(key));
+	result.ReplaceFirst("%s", arg1);
+	result.ReplaceFirst("%s", arg2);
 	return result;
 }
 

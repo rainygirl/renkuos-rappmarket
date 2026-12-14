@@ -46,7 +46,7 @@ X86_GENERATED="${X86_GENERATED:-/vaio-p/work/generated.x86_gcc2h}"
 X86_SOURCE="${X86_SOURCE:-/vaio-p/work/renku}"
 
 CXXFLAGS="-O2 -Wall -Wextra -Wno-multichar -Wno-unused-parameter"
-SOURCES="main.cpp Strings.h"
+SOURCES="main.cpp SafeOps.h Strings.h"
 
 require_container() {
 	docker exec "$1" true 2>/dev/null \

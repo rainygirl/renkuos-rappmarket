@@ -5,9 +5,11 @@
 // what each matching repo's packages.txt advertises and shells out to the
 // already-trusted `pkgman` and `curl` for everything that touches the
 // network or the package database, the same tools a user would run by
-// hand in Terminal.
+// hand in Terminal. Before pkgman installs anything it checks the signature
+// of pkgman.rainygirl.com's repositories (see SafeOps.h).
 #include <Alert.h>
 #include <Application.h>
+#include <Autolock.h>
 #include <Bitmap.h>
 #include <Button.h>
 #include <Directory.h>
@@ -18,6 +20,7 @@
 #include <LayoutBuilder.h>
 #include <ListItem.h>
 #include <ListView.h>
+#include <Locker.h>
 #include <MenuBar.h>
 #include <MenuField.h>
 #include <MenuItem.h>
@@ -62,6 +65,7 @@ using BPackageKit::BRepositoryCache;
 #include <new>
 #include <vector>
 
+#include "SafeOps.h"
 #include "Strings.h"
 using namespace rappmarket;
 
@@ -1189,6 +1193,188 @@ LoadLatestFromVersionsJson(VersionMap* latest)
 }
 
 
+// --- repository signature -----------------------------------------------
+//
+// Every repository of pkgman.rainygirl.com that pkgman is configured with
+// is checked before a job installs anything (and after each list refresh,
+// for the status line): its SHA256SUMS must carry a good signature (see
+// SafeOps.h), and the index pkgman cached for it must be the `repo` that
+// list names. pkgman then checks each package it downloads against that
+// index. A signed list is kept for the session once it verified; the cached
+// index is hashed again every time (a local file, quick), and a list that
+// no longer names it is fetched again.
+
+enum SignatureState { kSignatureNone = 0, kSignatureVerified, kSignatureFailed };
+
+static const char* kRepoSettingsDir = "/boot/system/settings/package-repositories";
+static const char* kRepoCacheDir = "/boot/system/cache/package-repositories";
+
+static BLocker sSignedSumsLock("rappmarket signed sums");
+static std::map<std::string, safeops::SignedSums> sSignedSums;
+
+struct SignedRepo {
+	BString name;      // pkgman's name for it: its settings and cache file
+	std::string url;   // safeops::SignedRepoURL of its base URL
+};
+
+
+// The pkgman.rainygirl.com repositories pkgman knows: read from its settings
+// files, as verify-repo.sh does ("baseurl=", or "url=" in the old format).
+static void
+FindSignedRepos(std::vector<SignedRepo>* repos)
+{
+	BDirectory dir(kRepoSettingsDir);
+	if (dir.InitCheck() != B_OK)
+		return;
+	BEntry entry;
+	while (dir.GetNextEntry(&entry) == B_OK) {
+		BPath path;
+		if (entry.IsDirectory() || entry.GetPath(&path) != B_OK)
+			continue;
+		std::string text;
+		if (!safeops::ReadFile(path.Path(), &text))
+			continue;
+		std::vector<std::string> lines;
+		safeops::SplitLines(text, &lines);
+		std::string baseURL, oldURL;
+		for (size_t i = 0; i < lines.size(); i++) {
+			std::string line = safeops::Trim(lines[i]);
+			if (line.substr(0, 8) == "baseurl=")
+				baseURL = safeops::Trim(line.substr(8));
+			else if (line.substr(0, 4) == "url=")
+				oldURL = safeops::Trim(line.substr(4));
+		}
+		SignedRepo repo;
+		repo.name = path.Leaf();
+		repo.url = safeops::SignedRepoURL(baseURL.empty() ? oldURL : baseURL);
+		if (!repo.url.empty())
+			repos->push_back(repo);
+	}
+}
+
+
+// The signed list of `url`: the session's copy, or (when there is none, or
+// with `refetch`) a fresh download, kept when it verifies.
+static safeops::SignatureResult
+GetSignedSums(const std::string& url, bool refetch, safeops::SignedSums* sums)
+{
+	if (!refetch) {
+		BAutolock lock(sSignedSumsLock);
+		std::map<std::string, safeops::SignedSums>::const_iterator found
+			= sSignedSums.find(url);
+		if (found != sSignedSums.end()) {
+			*sums = found->second;
+			return safeops::kSignatureOK;
+		}
+	}
+	safeops::SignatureResult result = safeops::FetchSignedSums(url, sums);
+	BAutolock lock(sSignedSumsLock);
+	if (result == safeops::kSignatureOK)
+		sSignedSums[url] = *sums;
+	else
+		sSignedSums.erase(url);
+	return result;
+}
+
+
+static bool
+CachedIndexIsSigned(const SignedRepo& repo, const safeops::SignedSums& sums)
+{
+	std::string path(kRepoCacheDir);
+	path += "/";
+	path += repo.name.String();
+	return safeops::SumsAllow(sums, "repo", safeops::FileSha256(path));
+}
+
+
+enum RepoCheck { kRepoCheckOK, kRepoCheckIndex, kRepoCheckDownload, kRepoCheckSignature };
+
+static RepoCheck
+CheckSignedRepo(const SignedRepo& repo)
+{
+	bool hadCopy;
+	{
+		BAutolock lock(sSignedSumsLock);
+		hadCopy = sSignedSums.find(repo.url) != sSignedSums.end();
+	}
+	// A list kept from earlier in the session may predate the index: then
+	// once more with a fresh one.
+	safeops::SignedSums sums;
+	for (int attempt = 0; attempt < (hadCopy ? 2 : 1); attempt++) {
+		safeops::SignatureResult result = GetSignedSums(repo.url, attempt > 0, &sums);
+		if (result == safeops::kSignatureDownloadFailed)
+			return kRepoCheckDownload;
+		if (result != safeops::kSignatureOK)
+			return kRepoCheckSignature;
+		if (CachedIndexIsSigned(repo, sums))
+			return kRepoCheckOK;
+	}
+	return kRepoCheckIndex;
+}
+
+
+// Checks every signed repository pkgman is configured with. When a cached
+// index is not the signed one and `allowRefresh`, runs `pkgman refresh` once
+// and checks them all again. On failure, *failedRepo and *reason say which
+// and why (localized).
+static SignatureState
+VerifySignedRepos(bool allowRefresh, BString* failedRepo, BString* reason)
+{
+	std::vector<SignedRepo> repos;
+	FindSignedRepos(&repos);
+	if (repos.empty())
+		return kSignatureNone;
+
+	for (int pass = 0; pass < 2; pass++) {
+		bool indexMismatch = false;
+		for (size_t i = 0; i < repos.size(); i++) {
+			RepoCheck check = CheckSignedRepo(repos[i]);
+			if (check == kRepoCheckOK)
+				continue;
+			*failedRepo = repos[i].url.c_str();
+			if (check == kRepoCheckIndex) {
+				indexMismatch = true;
+				*reason = T(kSigReasonIndex);
+				continue;
+			}
+			*reason = T(check == kRepoCheckDownload
+				? kSigReasonDownload : kSigReasonSignature);
+			return kSignatureFailed;
+		}
+		if (!indexMismatch)
+			return kSignatureVerified;
+		if (pass > 0 || !allowRefresh)
+			break;
+		RunCaptured("pkgman refresh < /dev/null > /dev/null 2>&1");
+	}
+	return kSignatureFailed;
+}
+
+
+// Whether a package file downloaded from `repoURL` as `fileName` is one the
+// repository's signed list names. A file whose repository publishes no
+// signed list cannot be checked: false.
+static bool
+IsSignedPackageFile(const BString& repoURL, const BString& fileName,
+	const BString& path)
+{
+	std::string url = safeops::SignedRepoURL(repoURL.String());
+	if (url.empty())
+		return false;
+	std::string hash = safeops::FileSha256(path.String());
+	std::string listed("packages/");
+	listed += fileName.String();
+	safeops::SignedSums sums;
+	for (int attempt = 0; attempt < 2; attempt++) {
+		if (GetSignedSums(url, attempt > 0, &sums) != safeops::kSignatureOK)
+			return false;
+		if (safeops::SumsAllow(sums, listed, hash))
+			return true;
+	}
+	return false;
+}
+
+
 struct StatusJob {
 	BMessenger target;
 	bool refresh;
@@ -1197,21 +1383,27 @@ struct StatusJob {
 
 // Reports, for every listed package that is installed, its installed
 // version and -- if a repo has a newer one -- that version. With `refresh`
-// it first runs `pkgman refresh`, so the repo caches are current.
+// it first runs `pkgman refresh`, so the repo caches are current, and checks
+// the repository signatures against them.
 static int32
 StatusThreadFunc(void* data)
 {
 	StatusJob* job = (StatusJob*)data;
 
-	if (job->refresh)
+	BMessage done(kMsgStatusDone);
+	if (job->refresh) {
 		RunCaptured("pkgman refresh < /dev/null > /dev/null 2>&1");
+		BString failedRepo, reason;
+		done.AddInt32("signature", VerifySignedRepos(false, &failedRepo, &reason));
+		done.AddString("sigrepo", failedRepo);
+		done.AddString("sigreason", reason);
+	}
 
 	VersionMap installed, latest;
 	bool rosterOK = CollectInstalledVersions(&installed);
 	if (!ForEachRepositoryPackage(CollectLatestVersion, &latest))
 		LoadLatestFromVersionsJson(&latest);
 
-	BMessage done(kMsgStatusDone);
 	done.AddBool("refreshed", job->refresh);
 	done.AddBool("roster", rosterOK);
 	for (int32 i = 0; i < job->names.CountStrings(); i++) {
@@ -1707,9 +1899,13 @@ FindNotUpdated(const InstallJob* job, BStringList* names, BStringList* versions,
 // "RENKU"), and reports nothing to do. Installing the .hpkg file itself is
 // an explicit choice the solver accepts, so for each package still below
 // its version this downloads <repo>/packages/<name>-<version>-<arch>.hpkg
-// and installs those files in one more transaction.
+// and installs those files in one more transaction. pkgman does not check a
+// file it is handed, so each one must be in its repository's signed list
+// (see IsSignedPackageFile): a package from a repository without one is
+// left alone, and a file the list does not name stops the whole step
+// (*refusal says why).
 static void
-UpdateFromFiles(const InstallJob* job, int* exitStatus)
+UpdateFromFiles(const InstallJob* job, int* exitStatus, BString* refusal)
 {
 	BStringList names, versions, repoUrls;
 	FindNotUpdated(job, &names, &versions, &repoUrls);
@@ -1723,14 +1919,17 @@ UpdateFromFiles(const InstallJob* job, int* exitStatus)
 
 	BString installCmd("pkgman install -y");
 	int32 files = 0;
-	for (int32 i = 0; i < names.CountStrings(); i++) {
+	for (int32 i = 0; i < names.CountStrings() && refusal->Length() == 0; i++) {
+		const BString& repoUrl = repoUrls.StringAt(i);
+		if (safeops::SignedRepoURL(repoUrl.String()).empty())
+			continue;
 		const char* arches[] = { PackageArch(), "any" };
 		for (int32 a = 0; a < 2; a++) {
 			BString file(names.StringAt(i));
 			file << "-" << versions.StringAt(i) << "-" << arches[a] << ".hpkg";
 			BString path(tmpDir);
 			path << "/" << file;
-			BString url(repoUrls.StringAt(i));
+			BString url(repoUrl);
 			url << "/packages/" << file;
 			BString fetch("curl -fsS -o ");
 			fetch << ShellQuote(path) << " " << ShellQuote(url) << " 2>/dev/null";
@@ -1738,6 +1937,13 @@ UpdateFromFiles(const InstallJob* job, int* exitStatus)
 				BString line("$ curl ");
 				line << url;
 				SendLog(job->target, line);
+				if (!IsSignedPackageFile(repoUrl, file, path)) {
+					// Not "nothing was changed": pkgman update may have
+					// updated other packages of this job already.
+					*refusal = repoUrl;
+					*refusal << ":\n" << TF(kSigReasonFile, file.String());
+					break;
+				}
 				installCmd << " " << ShellQuote(path);
 				files++;
 				break;
@@ -1745,7 +1951,7 @@ UpdateFromFiles(const InstallJob* job, int* exitStatus)
 		}
 	}
 
-	if (files > 0) {
+	if (files > 0 && refusal->Length() == 0) {
 		installCmd << " < /dev/null 2>&1";
 		BString line("$ ");
 		line << installCmd;
@@ -1789,27 +1995,39 @@ InstallThreadFunc(void* data)
 		RunCaptured(addCmd.String());
 	}
 
-	BString cmd("pkgman ");
-	cmd << kVerbs[job->kind] << " -y";
-	// Package names come only from packages.txt, a trusted source we just
-	// fetched ourselves -- but quote defensively anyway.
-	for (int32 i = 0; i < job->names.CountStrings(); i++) {
-		BString escaped(job->names.StringAt(i));
-		escaped.ReplaceAll("'", "'\\''");
-		cmd << " '" << escaped << "'";
+	// Whatever pkgman installs may come from pkgman.rainygirl.com: its
+	// signature first (an uninstall downloads nothing).
+	BString refusal;
+	SignatureState signature = kSignatureNone;
+	if (job->kind != kJobUninstall) {
+		SendLog(job->target, T(kSigChecking));
+		BString failedRepo, reason;
+		signature = VerifySignedRepos(true, &failedRepo, &reason);
+		if (signature == kSignatureFailed)
+			refusal = TF2(kSigFailedAlert, failedRepo.String(), reason.String());
+		else if (signature == kSignatureVerified)
+			SendLog(job->target, T(kSigVerified));
 	}
-	cmd << " < /dev/null 2>&1";
 
-	BString logLine("$ ");
-	logLine << cmd;
-	BMessage startLog(kMsgInstallLog);
-	startLog.AddString("text", logLine);
-	job->target.SendMessage(&startLog);
+	BString output;
+	if (refusal.Length() == 0) {
+		BString cmd("pkgman ");
+		cmd << kVerbs[job->kind] << " -y";
+		// Package names come only from packages.txt, a trusted source we just
+		// fetched ourselves -- but quote defensively anyway.
+		for (int32 i = 0; i < job->names.CountStrings(); i++)
+			cmd << " " << ShellQuote(job->names.StringAt(i));
+		cmd << " < /dev/null 2>&1";
 
-	int exitStatus;
-	BString output = RunCapturedStreaming(cmd.String(), job->target, &exitStatus);
-	if (job->kind == kJobUpdate)
-		UpdateFromFiles(job, &exitStatus);
+		BString logLine("$ ");
+		logLine << cmd;
+		SendLog(job->target, logLine);
+
+		int exitStatus;
+		output = RunCapturedStreaming(cmd.String(), job->target, &exitStatus);
+		if (job->kind == kJobUpdate)
+			UpdateFromFiles(job, &exitStatus, &refusal);
+	}
 
 	if (addedSystemRepo) {
 		BMessage dropLog(kMsgInstallLog);
@@ -1826,8 +2044,10 @@ InstallThreadFunc(void* data)
 
 	// An update leaves the package installed either way: it went through
 	// when every package is at its new version.
-	bool success = true;
-	if (job->kind == kJobUpdate) {
+	bool success = refusal.Length() == 0;
+	if (!success) {
+		SendLog(job->target, refusal);
+	} else if (job->kind == kJobUpdate) {
 		BStringList names, versions, repoUrls;
 		FindNotUpdated(job, &names, &versions, &repoUrls);
 		success = names.CountStrings() == 0;
@@ -1846,6 +2066,8 @@ InstallThreadFunc(void* data)
 	done.AddInt32("kind", job->kind);
 	done.AddBool("success", success);
 	done.AddString("output", output);
+	done.AddString("refusal", refusal);
+	done.AddInt32("signature", signature);
 	job->target.SendMessage(&done);
 
 	delete job;
@@ -2393,6 +2615,10 @@ public:
 		fStatus = new BStringView("status", T(kLoading));
 		fStatus->SetExplicitMinSize(BSize(Px(200), B_SIZE_UNSET));
 
+		// Whether pkgman.rainygirl.com's repositories verified (see
+		// VerifySignedRepos); empty until checked, or with none configured.
+		fSignatureView = new BStringView("signature", "");
+
 		fUpdateAllButton = new BButton("update-all", TFInt(kUpdateAll, 0).String(),
 			new BMessage(kMsgUpdateAll));
 		fUpdateAllButton->SetEnabled(false);
@@ -2420,6 +2646,7 @@ public:
 				.AddGroup(B_HORIZONTAL, 10)
 					.Add(fStatus)
 					.AddGlue()
+					.Add(fSignatureView)
 					.Add(fUpdateAllButton)
 				.End()
 			.End();
@@ -2862,11 +3089,40 @@ private:
 		}
 	}
 
+	void _ShowSignatureState(BMessage* message)
+	{
+		int32 state = kSignatureNone;
+		if (message->FindInt32("signature", &state) != B_OK)
+			return;
+		if (state == kSignatureNone) {
+			fSignatureView->SetText("");
+			fSignatureView->SetToolTip((const char*)NULL);
+			return;
+		}
+		bool verified = state == kSignatureVerified;
+		fSignatureView->SetText(T(verified ? kSigVerified : kSigFailed));
+		fSignatureView->SetHighColor(verified
+			? ui_color(B_PANEL_TEXT_COLOR) : MakeColor(198, 40, 40));
+		BString detail;
+		if (!verified) {
+			BString repo, reason;
+			message->FindString("sigrepo", &repo);
+			message->FindString("sigreason", &reason);
+			detail << repo;
+			if (repo.Length() > 0 && reason.Length() > 0)
+				detail << "\n";
+			detail << reason;
+		}
+		fSignatureView->SetToolTip(detail.Length() > 0 ? detail.String() : NULL);
+		fSignatureView->Invalidate();
+	}
+
 	void _HandleStatusDone(BMessage* message)
 	{
 		bool refreshed = false, roster = false;
 		message->FindBool("refreshed", &refreshed);
 		message->FindBool("roster", &roster);
+		_ShowSignatureState(message);
 
 		std::map<BString, int32> reported;
 		BString name;
@@ -3133,7 +3389,27 @@ private:
 
 		StringKey key = !success ? kFailed : (kind == kJobInstall ? kInstalledDone
 			: (kind == kJobUninstall ? kRemovedDone : kUpdatedDone));
+		BString refusal;
+		message->FindString("refusal", &refusal);
+		if (refusal.Length() > 0)
+			key = kStopped;
 		fStatus->SetText(TF(key, fJobLabel.String()).String());
+
+		int32 signature = kSignatureNone;
+		if (message->FindInt32("signature", &signature) == B_OK
+				&& signature != kSignatureNone) {
+			BMessage state(*message);
+			if (signature == kSignatureFailed)
+				state.AddString("sigreason", refusal);
+			_ShowSignatureState(&state);
+		}
+
+		// Refused before pkgman changed anything: say why.
+		if (refusal.Length() > 0) {
+			BAlert* alert = new BAlert(T(kWindowTitle), refusal.String(),
+				T(kOKButton), NULL, NULL, B_WIDTH_AS_USUAL, B_STOP_ALERT);
+			alert->Go(NULL);
+		}
 
 		// Installed versions changed: re-read them (no pkgman refresh).
 		_StartStatusScan(false);
@@ -3231,6 +3507,7 @@ private:
 	BMenu* fBundlesMenu;
 	BTextView* fDescriptionView;
 	BStringView* fStatus;
+	BStringView* fSignatureView;
 
 	PtrList<PackageItem, true> fAllPackages;
 	SortMode fSortMode;

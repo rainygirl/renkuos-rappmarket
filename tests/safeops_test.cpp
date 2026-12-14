@@ -1,0 +1,309 @@
+// Host-side test of SafeOps.h (no Haiku needed): tests/run-host-tests.sh
+// builds and runs it with the live repository files it downloads.
+//
+//   safeops_test <dir> <base URL>
+//       <dir> holds SHA256SUMS, SHA256SUMS.sig, repo and one package file,
+//       package.hpkg, listed as packages/<name> in a file "package-path";
+//       <base URL> is the repository they came from
+#include "../SafeOps.h"
+
+#include <cstdio>
+#include <cstring>
+
+using namespace safeops;
+
+static int sFailures = 0;
+
+static void
+Check(bool condition, const char* what)
+{
+	printf("%s  %s\n", condition ? "ok  " : "FAIL", what);
+	if (!condition)
+		sFailures++;
+}
+
+
+// Enough of BPackageVersion::Compare for the test: numbers compared as
+// numbers, everything else as text.
+static int
+CompareVersions(const std::string& a, const std::string& b)
+{
+	size_t i = 0, j = 0;
+	while (i < a.size() && j < b.size()) {
+		if (isdigit((unsigned char)a[i]) && isdigit((unsigned char)b[j])) {
+			long x = strtol(a.c_str() + i, NULL, 10);
+			long y = strtol(b.c_str() + j, NULL, 10);
+			if (x != y)
+				return x < y ? -1 : 1;
+			while (i < a.size() && isdigit((unsigned char)a[i]))
+				i++;
+			while (j < b.size() && isdigit((unsigned char)b[j]))
+				j++;
+		} else {
+			if (a[i] != b[j])
+				return a[i] < b[j] ? -1 : 1;
+			i++;
+			j++;
+		}
+	}
+	return (int)(a.size() - i) - (int)(b.size() - j);
+}
+
+
+static void
+TestSignature(const std::string& dir)
+{
+	std::string work = MakeTempDir();
+	SignedSums sums;
+	std::string sumsPath = dir + "/SHA256SUMS", sigPath = dir + "/SHA256SUMS.sig";
+
+	Check(VerifySumsFiles(sumsPath, sigPath, kSigningKeyPEM, work, &sums)
+		== kSignatureOK, "live SHA256SUMS: signature verifies");
+	Check(sums.count("repo") >= 1 && sums.count("repo.info") >= 1,
+		"live SHA256SUMS lists repo and repo.info");
+
+	// One changed hash in the list.
+	std::string text;
+	ReadFile(sumsPath, &text);
+	std::string tampered(text);
+	tampered[0] = tampered[0] == '0' ? '1' : '0';
+	WriteFile(work + "/tampered-sums", tampered);
+	Check(VerifySumsFiles(work + "/tampered-sums", sigPath, kSigningKeyPEM, work, &sums)
+		== kSignatureBad && sums.empty(), "tampered SHA256SUMS: rejected");
+
+	// An extra line appended to the list.
+	WriteFile(work + "/appended-sums", text
+		+ "0000000000000000000000000000000000000000000000000000000000000000  "
+		  "packages/evil-1.0-1-any.hpkg\n");
+	Check(VerifySumsFiles(work + "/appended-sums", sigPath, kSigningKeyPEM, work, &sums)
+		== kSignatureBad, "SHA256SUMS with an added line: rejected");
+
+	// A changed signature.
+	std::string sig;
+	ReadFile(sigPath, &sig);
+	sig[5] = sig[5] == 'A' ? 'B' : 'A';
+	WriteFile(work + "/bad.sig", sig);
+	Check(VerifySumsFiles(sumsPath, work + "/bad.sig", kSigningKeyPEM, work, &sums)
+		== kSignatureBad, "changed signature: rejected");
+
+	// The right files, another key.
+	std::string otherKey = Run("openssl genpkey -algorithm ed25519 2>/dev/null"
+		" | openssl pkey -pubout 2>/dev/null");
+	Check(otherKey.find("BEGIN PUBLIC KEY") != std::string::npos
+		&& VerifySumsFiles(sumsPath, sigPath, otherKey, work, &sums) == kSignatureBad,
+		"another public key: rejected");
+
+	// Not base64 at all.
+	WriteFile(work + "/garbage.sig", "!!!! not base64 !!!!\n");
+	Check(VerifySumsFiles(sumsPath, work + "/garbage.sig", kSigningKeyPEM, work, &sums)
+		!= kSignatureOK, "garbage signature: rejected");
+
+	// The embedded key is the published one.
+	WriteFile(work + "/key.pem", kSigningKeyPEM);
+	std::string fingerprint = Run("openssl pkey -pubin -in " + Quote(work + "/key.pem")
+		+ " -outform DER | openssl dgst -sha256 -r");
+	Check(fingerprint.find(
+			"1d8a1481ca875e514d02c9ee36f1e95c3dadaa82e7505eef8aaae8208ce2b323") == 0,
+		"embedded key fingerprint 1d8a1481...b323");
+
+	RemoveTree(work);
+}
+
+
+static void
+TestFiles(const std::string& dir)
+{
+	std::string work = MakeTempDir();
+	SignedSums sums;
+	VerifySumsFiles(dir + "/SHA256SUMS", dir + "/SHA256SUMS.sig", kSigningKeyPEM,
+		work, &sums);
+
+	// The repository index, as pkgman would have cached it.
+	std::string repoHash = FileSha256(dir + "/repo");
+	Check(SumsAllow(sums, "repo", repoHash), "downloaded repo index: in the signed list");
+	std::string index;
+	ReadFile(dir + "/repo", &index);
+	WriteFile(work + "/repo", index + "x");
+	Check(!SumsAllow(sums, "repo", FileSha256(work + "/repo")),
+		"tampered repo index: rejected");
+	Check(!SumsAllow(sums, "repo", FileSha256(work + "/missing")),
+		"missing repo index: rejected");
+	Check(!SumsAllow(sums, "repo.info", repoHash), "repo's hash does not pass as repo.info");
+
+	// A package file (the app's own download fallback).
+	std::string packagePath;
+	ReadFile(dir + "/package-path", &packagePath);
+	packagePath = Trim(packagePath);
+	std::string packageHash = FileSha256(dir + "/package.hpkg");
+	Check(SumsAllow(sums, packagePath, packageHash),
+		("package " + packagePath + ": in the signed list").c_str());
+	std::string package;
+	ReadFile(dir + "/package.hpkg", &package);
+	package[package.size() / 2] ^= 0x01;
+	WriteFile(work + "/package.hpkg", package);
+	Check(!SumsAllow(sums, packagePath, FileSha256(work + "/package.hpkg")),
+		"package with one flipped bit: rejected");
+	Check(!SumsAllow(sums, "packages/other-1.0-1-any.hpkg", packageHash),
+		"right hash under another name: rejected");
+
+	RemoveTree(work);
+}
+
+
+static void
+TestSumsParsing()
+{
+	SignedSums sums;
+	std::string a(64, 'a'), b(64, 'B');
+	ParseSha256Sums(a + "  repo\n" + b + " *packages/x-1-1-any.hpkg\r\n"
+		"junk line\n" + a + "  packages/x-1-1-any.hpkg\n", &sums);
+	Check(sums.size() == 3, "SHA256SUMS: three usable lines");
+	Check(SumsAllow(sums, "packages/x-1-1-any.hpkg", std::string(64, 'b'))
+		&& SumsAllow(sums, "packages/x-1-1-any.hpkg", a),
+		"SHA256SUMS: two hashes for one path, both accepted, case-insensitively");
+	Check(!SumsAllow(sums, "packages/x-1-1-any.hpkg", ""), "empty hash: rejected");
+	Check(!ParseSha256Sums("<html>404</html>\n", &sums), "an HTML page is no list");
+}
+
+
+static void
+TestRepoURL()
+{
+	Check(SignedRepoURL("https://pkgman.rainygirl.com/arm64")
+		== "https://pkgman.rainygirl.com/arm64", "repo URL as is");
+	Check(SignedRepoURL("http://PKGMAN.rainygirl.com/x86_gcc2/")
+		== "https://pkgman.rainygirl.com/x86_gcc2", "repo URL: https, no trailing slash");
+	Check(SignedRepoURL("https://pkgman.rainygirl.com.evil.example/arm64").empty(),
+		"look-alike host: not ours");
+	Check(SignedRepoURL("https://eu.hpkg.haiku-os.org/haiku/master/x86_64/current").empty(),
+		"another repository: not ours");
+	Check(SignedRepoURL("https://pkgman.rainygirl.com/").empty(), "no repository path");
+}
+
+
+static void
+TestPlan()
+{
+	std::vector<std::string> offending;
+	std::vector<std::string> requested;
+	Plan plan;
+
+	// Written as PackageManager::_PrintResult prints it.
+	std::string install =
+		"100% repochange-100 [1.2 KiB]\n"
+		"The following changes will be made:\n"
+		"  in system:\n"
+		"    install package rpainter-1.2.0-1 from repository RENKU Apps\n"
+		"    install package libfoo-2.0-3 from repository RENKU Apps\n"
+		"    upgrade package curl-8.20.0-1 to 8.22.0-2 from repository RENKU Apps\n"
+		"Continue? [yes/no] (yes) : ";
+	ParsePkgmanPlan(install, &plan);
+	Check(plan.found && plan.changes.size() == 3, "install plan: three changes");
+	Check(plan.changes[2].action == "upgrade" && plan.changes[2].name == "curl"
+		&& plan.changes[2].version == "8.20.0-1"
+		&& plan.changes[2].newVersion == "8.22.0-2", "install plan: upgrade parsed");
+	requested.push_back("rpainter");
+	FindUnsafeChanges(plan, requested, false, CompareVersions, &offending);
+	Check(offending.empty(), "install with new and upgraded dependencies: allowed");
+
+	// What happened today: an update that would deactivate the system.
+	std::string incident =
+		"The following changes will be made:\n"
+		"  in system:\n"
+		"    upgrade package rchromium-1.0-1 to 1.1-1 from repository RENKU Apps\n"
+		"    uninstall package haiku-r1~beta5_hrev58000-1\n"
+		"    uninstall package mesa-22.0.5-6\n"
+		"    uninstall package ffmpeg6-6.1.1-3\n"
+		"Continue? [yes/no] (yes) : \n";
+	ParsePkgmanPlan(incident, &plan);
+	requested.clear();
+	requested.push_back("rchromium");
+	offending.clear();
+	FindUnsafeChanges(plan, requested, false, CompareVersions, &offending);
+	Check(offending.size() == 3 && offending[0] == "uninstall package haiku-r1~beta5_hrev58000-1",
+		"update that removes haiku and others: refused, all three listed");
+
+	// Upgrading the system package as a dependency.
+	ParsePkgmanPlan("The following changes will be made:\n  in system:\n"
+		"    install package rust_bin-1.80-1 from repository RENKU System\n"
+		"    upgrade package haiku-r1~beta5_hrev58000-1 to r1~beta5_hrev57000-1"
+		" from repository RENKU System\n"
+		"    install package haiku_loader-r1-1 from repository X\n", &plan);
+	requested.clear();
+	requested.push_back("rust_bin");
+	offending.clear();
+	FindUnsafeChanges(plan, requested, false, CompareVersions, &offending);
+	Check(offending.size() == 2, "plan touching haiku and haiku_loader: refused");
+
+	// Revert: the asked-for package goes down, nothing else does.
+	ParsePkgmanPlan("The following changes will be made:\n  in system:\n"
+		"    upgrade package rpainter-1.3.0-1 to 1.2.0-1 from local file\n"
+		"Continue? [yes/no] (yes) : ", &plan);
+	requested.clear();
+	requested.push_back("rpainter");
+	offending.clear();
+	FindUnsafeChanges(plan, requested, false, CompareVersions, &offending);
+	Check(plan.changes.size() == 1 && offending.empty(), "revert of the asked package: allowed");
+
+	// ... but a dependency going down with it is not.
+	ParsePkgmanPlan("The following changes will be made:\n  in system:\n"
+		"    upgrade package rpainter-1.3.0-1 to 1.2.0-1 from local file\n"
+		"    upgrade package libpng16-1.6.40-1 to 1.6.30-1 from repository Haiku\n", &plan);
+	offending.clear();
+	FindUnsafeChanges(plan, requested, false, CompareVersions, &offending);
+	Check(offending.size() == 1, "dependency downgraded along with a revert: refused");
+
+	// Reinstall lines (newer pkgman) are not removals.
+	ParsePkgmanPlan("The following changes will be made:\n  in system:\n"
+		"    reinstall package curl-8.22.0-2 from repository RENKU Apps\n", &plan);
+	offending.clear();
+	FindUnsafeChanges(plan, requested, false, CompareVersions, &offending);
+	Check(plan.changes.size() == 1 && offending.empty(), "reinstall: allowed");
+
+	// Uninstall: its own packages are fine, dependents are listed.
+	ParsePkgmanPlan("The following changes will be made:\n  in system:\n"
+		"    uninstall package rpainter-1.3.0-1\n"
+		"    uninstall package rpainter_plugins-1.0-1\n", &plan);
+	offending.clear();
+	FindUnsafeChanges(plan, requested, true, CompareVersions, &offending);
+	Check(offending.size() == 1 && offending[0] == "uninstall package rpainter_plugins-1.0-1",
+		"uninstall that would also remove a dependent: that one listed");
+
+	ParsePkgmanPlan("Nothing to do.\n", &plan);
+	Check(!plan.found && plan.nothingToDo && plan.changes.empty(), "\"Nothing to do.\"");
+
+	ParsePkgmanPlan("Encountered problems:\nproblem 1: nothing provides lib>=2\n"
+		"  solution 1:\n    - do not install \"install package foo\"\n", &plan);
+	Check(!plan.found && plan.changes.empty(),
+		"problems: no plan (and the solution text is not read as a change)");
+}
+
+
+static void
+TestFetch(const std::string& baseURL)
+{
+	SignedSums sums;
+	Check(FetchSignedSums(baseURL, &sums) == kSignatureOK && sums.count("repo") >= 1,
+		"FetchSignedSums on the live repository");
+	Check(FetchSignedSums(baseURL + "/no-such-dir", &sums) == kSignatureDownloadFailed,
+		"FetchSignedSums where there is no list: download failure");
+}
+
+
+int
+main(int argc, char** argv)
+{
+	if (argc != 3) {
+		fprintf(stderr, "usage: %s <dir with the downloaded files> <base URL>\n",
+			argv[0]);
+		return 2;
+	}
+	TestFetch(argv[2]);
+	TestSumsParsing();
+	TestRepoURL();
+	TestPlan();
+	TestSignature(argv[1]);
+	TestFiles(argv[1]);
+	printf(sFailures == 0 ? "== PASS\n" : "== FAIL (%d)\n", sFailures);
+	return sFailures == 0 ? 0 : 1;
+}
