@@ -99,11 +99,17 @@ public:
 
 	void SortItems(int (*compare)(const T*, const T*))
 	{
-		std::sort(fItems.begin(), fItems.end(),
-			[compare](T* a, T* b) { return compare(a, b) < 0; });
+		std::sort(fItems.begin(), fItems.end(), Less(compare));
 	}
 
 private:
+	// A functor, not a lambda: the file stays C++98 so gcc2 builds it too.
+	struct Less {
+		Less(int (*compare)(const T*, const T*)) : fCompare(compare) {}
+		bool operator()(T* a, T* b) const { return fCompare(a, b) < 0; }
+		int (*fCompare)(const T*, const T*);
+	};
+
 	std::vector<T*> fItems;
 };
 
@@ -298,6 +304,18 @@ static float
 Px(float pixels)
 {
 	return roundf(pixels * UIScale());
+}
+
+
+static rgb_color
+MakeColor(uint8 red, uint8 green, uint8 blue)
+{
+	rgb_color color;
+	color.red = red;
+	color.green = green;
+	color.blue = blue;
+	color.alpha = 255;
+	return color;
 }
 
 
@@ -621,13 +639,11 @@ public:
 			// over it (see PackageListView::MouseMoved) -- red only shows
 			// up right as the user is about to click the destructive
 			// action, not just because the row happens to be installed.
-			buttonFill = fHovered
-				? (rgb_color){ 198, 40, 40, 255 }
-				: (rgb_color){ 158, 158, 158, 255 };
-			buttonTextColor = (rgb_color){ 255, 255, 255, 255 };
+			buttonFill = fHovered ? MakeColor(198, 40, 40) : MakeColor(158, 158, 158);
+			buttonTextColor = MakeColor(255, 255, 255);
 		} else {
-			buttonFill = (rgb_color){ 33, 150, 243, 255 };
-			buttonTextColor = (rgb_color){ 255, 255, 255, 255 };
+			buttonFill = MakeColor(33, 150, 243);
+			buttonTextColor = MakeColor(255, 255, 255);
 		}
 
 		owner->SetHighColor(buttonFill);
@@ -887,9 +903,15 @@ typedef std::map<BString, PackageTexts> PackageTextMap;
 typedef bool (*PackageInfoCallback)(void* context, const BPackageInfo& info);
 typedef status_t (*GetPackageInfosFunc)(const BRepositoryCache* cache,
 	PackageInfoCallback callback, void* context);
+#if __GNUC__ < 3
+static const char* kGetPackageInfosSymbol
+	= "GetPackageInfos__CQ211BPackageKit16BRepositoryCache"
+	  "PFPvRCQ211BPackageKit12BPackageInfo_bPv";
+#else
 static const char* kGetPackageInfosSymbol
 	= "_ZNK11BPackageKit16BRepositoryCache15GetPackageInfosEPFbPvRKNS_"
 	  "12BPackageInfoEES1_";
+#endif
 
 static bool
 CollectPackageTexts(void* context, const BPackageInfo& info)
@@ -924,8 +946,12 @@ LoadRepoPackageTexts(PackageTextMap* texts)
 		// BRepositoryCache is laid out by whichever headers this was built
 		// against, which need not match the running libpackage -- so give
 		// its constructor more room than either version needs.
-		alignas(16) char storage[4096];
-		BRepositoryCache* cache = new(storage) BRepositoryCache;
+		union {
+			char bytes[4096];
+			double alignDouble;
+			void* alignPointer;
+		} storage;
+		BRepositoryCache* cache = new(storage.bytes) BRepositoryCache;
 		if (roster.GetRepositoryCache(names.StringAt(i), cache) == B_OK)
 			getPackageInfos(cache, CollectPackageTexts, texts);
 		cache->~BRepositoryCache();

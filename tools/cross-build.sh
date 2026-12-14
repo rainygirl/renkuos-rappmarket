@@ -1,35 +1,33 @@
 #!/bin/sh
 # Cross-compiles R AppMarket for Haiku and leaves dist/<arch>/RAppMarket,
 # resources attached (BEOS:TYPE/BEOS:ICON via rc+xres). Nothing has to run
-# on Haiku itself.
+# on Haiku itself. Every build uses a RenkuOS build tree inside a local
+# Docker container:
 #
-#   tools/cross-build.sh arm64     container with a Haiku arm64 build tree
-#                                   (RENKU arm64's own haiku-builder)
-#   tools/cross-build.sh x86_64    haiku/cross-compiler:x86_64-r1beta4
-#   tools/cross-build.sh x86       haiku/cross-compiler:x86_gcc2h-r1beta4,
-#                                   its secondary (modern-gcc) x86 compiler
+#   tools/cross-build.sh arm64     gcc 13, the arm64 tree (haiku-builder)
+#   tools/cross-build.sh x86_64    gcc 13, an x86_64 sysroot (haiku-chromium)
+#   tools/cross-build.sh x86       the x86_gcc2 hybrid's modern x86 compiler
+#                                  (gcc 13, secondary architecture; this is
+#                                  what the rappmarket_x86 package ships)
+#   tools/cross-build.sh gcc2      the same hybrid's primary gcc 2.95 -- a
+#                                  check that the source still builds as
+#                                  C++98 (dist/gcc2/RAppMarket, not packaged)
 #
-# x86_64 and x86 need only a local Docker, nothing else: both cross-compiler
-# images already bundle Haiku's headers and libbe/libtracker, so the
-# compile+link step is fully self-contained. What they do NOT have is a
-# *runnable* rc/xres -- /system/bin/rc inside either image is a Haiku target
-# binary, not a Linux one, and segfaults under the container's own kernel.
-# Resources are attached afterwards with the arm64 tree's host-native
-# rc/xres instead (built as ordinary Linux tools by the same Jam run that
-# produces everything else) -- they handle any target ELF, independent of
-# its own architecture, so the arm64 container's tools do this for all
-# three architectures, not just arm64.
-#
-# main.cpp never includes <ObjectList.h> (see its own PtrList note) because
-# RENKU arm64 is built against a Haiku nightly where BObjectList takes
-# ownership as a second template argument, while these R1 Beta 4 images
-# predate that change and only take a runtime constructor bool -- two
-# incompatible signatures under one name. Hitting another header mismatch
-# like that here means the fix belongs in main.cpp (avoid the API), not in
-# this script.
+# Resources are attached with the arm64 tree's host-native rc/xres, which
+# handle a Haiku ELF of any architecture.
 #
 #   ARM64_CONTAINER   default haiku-builder
 #   ARM64_GENERATED   default /root/renku-arm64-work/generated.arm64
+#   X64_CONTAINER     default haiku-chromium
+#   X64_SYSROOT       default /root/sysroot-x64
+#   X64_CXX           default /root/gen-x64/cross-tools-x86_64/bin/x86_64-unknown-haiku-g++
+#   X86_CONTAINER     default vaio-p-builder
+#   X86_GENERATED     default /vaio-p/work/generated.x86_gcc2h
+#   X86_SOURCE        default /vaio-p/work/renku (Haiku source tree, gcc2 only)
+#
+# main.cpp never includes <ObjectList.h> (see its PtrList note) and calls
+# BRepositoryCache::GetPackageInfos through dlsym, so one binary runs
+# against both the Haiku nightly libpackage RenkuOS ships and R1 Beta 4's.
 set -e
 
 ARCH="$1"
@@ -39,74 +37,136 @@ mkdir -p "$OUT"
 
 ARM64_CONTAINER="${ARM64_CONTAINER:-haiku-builder}"
 ARM64_GENERATED="${ARM64_GENERATED:-/root/renku-arm64-work/generated.arm64}"
+X64_CONTAINER="${X64_CONTAINER:-haiku-chromium}"
+X64_SYSROOT="${X64_SYSROOT:-/root/sysroot-x64}"
+X64_CXX="${X64_CXX:-/root/gen-x64/cross-tools-x86_64/bin/x86_64-unknown-haiku-g++}"
+X86_CONTAINER="${X86_CONTAINER:-vaio-p-builder}"
+X86_GENERATED="${X86_GENERATED:-/vaio-p/work/generated.x86_gcc2h}"
+X86_SOURCE="${X86_SOURCE:-/vaio-p/work/renku}"
 
-require_arm64_container() {
-	docker exec "$ARM64_CONTAINER" true 2>/dev/null \
-		|| { echo "container '$ARM64_CONTAINER' not running -- run renku-arm64's build-renku-arm64-iso.sh (or SKIP_CROSS_TOOLS=1) first; it provides the only cross-compiler this app uses for arm64, and the host rc/xres every architecture uses to attach resources" >&2; exit 1; }
+CXXFLAGS="-O2 -Wall -Wextra -Wno-multichar -Wno-unused-parameter"
+SOURCES="main.cpp Strings.h"
+
+require_container() {
+	docker exec "$1" true 2>/dev/null \
+		|| { echo "container '$1' is not running" >&2; exit 1; }
 }
 
-# Attaches BEOS:TYPE/BEOS:ICON to $OUT/RAppMarket using the arm64 build
-# tree's own host (Linux) rc/xres -- shared by every non-arm64 target below
-# since none of them can run a Haiku-native rc/xres themselves.
+# Attaches BEOS:TYPE/BEOS:ICON to $OUT/RAppMarket.
 attach_resources() {
-	require_arm64_container
-	tag="$1"
-	docker cp "$OUT/RAppMarket" "$ARM64_CONTAINER:/tmp/RAppMarket-$tag.bin"
-	docker cp "$HERE/RAppMarket.rdef" "$ARM64_CONTAINER:/tmp/RAppMarket-$tag.rdef"
-	rc="$ARM64_GENERATED/objects/linux/arm64/release/tools/rc/rc"
-	xres="$ARM64_GENERATED/objects/linux/arm64/release/tools/xres"
-	docker exec "$ARM64_CONTAINER" bash -c \
-		"$rc -o /tmp/RAppMarket-$tag.rsrc /tmp/RAppMarket-$tag.rdef && $xres -o /tmp/RAppMarket-$tag.bin /tmp/RAppMarket-$tag.rsrc"
-	docker cp "$ARM64_CONTAINER:/tmp/RAppMarket-$tag.bin" "$OUT/RAppMarket"
+	require_container "$ARM64_CONTAINER"
+	( cd "$HERE" && tar --no-xattrs -cf - RAppMarket.rdef -C "$OUT" RAppMarket ) \
+		| docker exec -i "$ARM64_CONTAINER" sh -c "
+			set -e
+			W=/tmp/rappmarket-res-\$\$; mkdir -p \$W && cd \$W && tar xf -
+			T=$ARM64_GENERATED/objects/linux/arm64/release/tools
+			RC=\$T/rc/rc; [ -x \$RC ] || RC=\$T/rc
+			export LD_LIBRARY_PATH=$ARM64_GENERATED/objects/linux/lib
+			\$RC -o app.rsrc RAppMarket.rdef >&2
+			\$T/xres -o RAppMarket app.rsrc >&2
+			tar cf - RAppMarket; cd /; rm -rf \$W" \
+		| tar xf - -C "$OUT"
 	chmod +x "$OUT/RAppMarket"
 }
 
 case "$ARCH" in
 arm64)
-	require_arm64_container
-	P="$ARM64_GENERATED/objects/haiku/arm64/packaging/packages_build/minimum"
-	WORK="/tmp/rappmarket-cross-$$"
-	( cd "$HERE" && tar cf - main.cpp Strings.h ) \
+	require_container "$ARM64_CONTAINER"
+	G="$ARM64_GENERATED"
+	P="$G/objects/haiku/arm64/packaging/packages_build/minimum"
+	( cd "$HERE" && tar --no-xattrs -cf - $SOURCES ) \
 		| docker exec -i "$ARM64_CONTAINER" sh -c "
 			set -e
-			mkdir -p $WORK/sysroot/boot/system && cd $WORK && tar xf -
-			ln -sfn $P/hpkg_-haiku_devel.hpkg/contents/develop $WORK/sysroot/boot/system/develop
-			SYSLIBS=\$(ls -d $ARM64_GENERATED/build_packages/gcc_syslibs-*-arm64/lib | head -1)
-			CXX=\"$ARM64_GENERATED/cross-tools-arm64/bin/aarch64-unknown-haiku-g++ --sysroot=$WORK/sysroot\"
-			LIBS=\"-L$P/hpkg_-haiku.hpkg/contents/lib -L\$SYSLIBS -lbe -lpackage -lstdc++\"
-			\$CXX -c main.cpp -O2 -std=c++17 -Wno-multichar -o main.o >&2
-			\$CXX -o RAppMarket main.o -Xlinker -soname=_APP_ \$LIBS >&2
-			tar cf - RAppMarket
-			rm -rf $WORK" \
+			W=/tmp/rappmarket-cross-\$\$
+			mkdir -p \$W/sysroot/boot/system && cd \$W && tar xf -
+			ln -sfn $P/hpkg_-haiku_devel.hpkg/contents/develop \$W/sysroot/boot/system/develop
+			SYSLIBS=\$(ls -d $G/build_packages/gcc_syslibs-*-arm64/lib | head -1)
+			CXX=\"$G/cross-tools-arm64/bin/aarch64-unknown-haiku-g++ --sysroot=\$W/sysroot\"
+			\$CXX -c main.cpp $CXXFLAGS -o main.o >&2
+			\$CXX -o RAppMarket main.o -Xlinker -soname=_APP_ \
+				-L$P/hpkg_-haiku.hpkg/contents/lib -L\$SYSLIBS -lbe -lpackage -lstdc++ >&2
+			tar cf - RAppMarket; cd /; rm -rf \$W" \
 		| tar xf - -C "$OUT"
-	attach_resources arm64
 	;;
 x86_64)
-	( cd "$HERE" && tar cf - main.cpp Strings.h ) \
-		| docker run --rm -i --platform linux/amd64 haiku/cross-compiler:x86_64-r1beta4 sh -c "
+	require_container "$X64_CONTAINER"
+	( cd "$HERE" && tar --no-xattrs -cf - $SOURCES ) \
+		| docker exec -i "$X64_CONTAINER" sh -c "
 			set -e
-			mkdir -p /work && cd /work && tar xf -
-			x86_64-unknown-haiku-g++ -c main.cpp -O2 -std=c++17 -Wno-multichar -o main.o
-			x86_64-unknown-haiku-g++ -o RAppMarket main.o -Xlinker -soname=_APP_ -lbe -lpackage -lstdc++
-			tar cf - RAppMarket" \
+			W=/tmp/rappmarket-cross-\$\$; mkdir -p \$W && cd \$W && tar xf -
+			CXX=\"$X64_CXX --sysroot=$X64_SYSROOT\"
+			\$CXX -c main.cpp $CXXFLAGS -o main.o >&2
+			\$CXX -o RAppMarket main.o -Xlinker -soname=_APP_ \
+				-L$X64_SYSROOT/boot/system/develop/lib -L$X64_SYSROOT/boot/system/lib \
+				-lbe -lpackage -lstdc++ >&2
+			tar cf - RAppMarket; cd /; rm -rf \$W" \
 		| tar xf - -C "$OUT"
-	attach_resources x86_64
 	;;
 x86)
-	( cd "$HERE" && tar cf - main.cpp Strings.h ) \
-		| docker run --rm -i --platform linux/amd64 haiku/cross-compiler:x86_gcc2h-r1beta4 sh -c "
+	require_container "$X86_CONTAINER"
+	G="$X86_GENERATED"
+	P="$G/objects/haiku/x86_gcc2/packaging/packages_build/regular"
+	( cd "$HERE" && tar --no-xattrs -cf - $SOURCES ) \
+		| docker exec -i "$X86_CONTAINER" sh -c "
 			set -e
-			mkdir -p /work && cd /work && tar xf -
-			i586-pc-haiku-g++-x86 -c main.cpp -O2 -std=c++17 -Wno-multichar -o main.o
-			i586-pc-haiku-g++-x86 -o RAppMarket main.o -Xlinker -soname=_APP_ -lbe -lpackage -lstdc++
-			tar cf - RAppMarket" \
+			W=/tmp/rappmarket-cross-\$\$; mkdir -p \$W && cd \$W && tar xf -
+			TOOLS=\$(ls -d $G/objects/linux/*/release/tools | head -1)
+			export LD_LIBRARY_PATH=$G/objects/linux/lib
+			mkdir -p syslibs
+			for p in gcc_x86_syslibs_devel gcc_x86_syslibs; do
+				\$TOOLS/package/package extract -C syslibs \$(ls $G/download/\$p-*.hpkg | head -1) >&2
+			done
+			S=\$W/sysroot/boot/system
+			mkdir -p \$S/develop/lib
+			ln -sfn $P/hpkg_-haiku_devel.hpkg/contents/develop/headers \$S/develop/headers
+			cp -a $P/hpkg_-haiku_x86_devel.hpkg/contents/develop/lib/x86 \$S/develop/lib/
+			ln -sfn $P/hpkg_-haiku_x86.hpkg/contents/lib \$S/lib
+			X86DEV=$P/hpkg_-haiku_x86_devel.hpkg/contents/develop
+			CXX=\"$G/cross-tools-x86/bin/i586-pc-haiku-g++ --sysroot=\$S/../..\"
+			\$CXX -c main.cpp $CXXFLAGS -I\$X86DEV/headers -o main.o >&2
+			\$CXX -o RAppMarket main.o -Xlinker -soname=_APP_ \
+				-B\$S/develop/lib/x86/ -L\$S/develop/lib/x86 \
+				-L\$W/syslibs/develop/lib/x86 -L\$W/syslibs/lib/x86 \
+				-lbe -lpackage -lstdc++ -lgcc_s >&2
+			tar cf - RAppMarket; cd /; rm -rf \$W" \
 		| tar xf - -C "$OUT"
-	attach_resources x86
+	;;
+gcc2)
+	# Flags as jam uses them for the hybrid's own gcc2 apps.
+	require_container "$X86_CONTAINER"
+	G="$X86_GENERATED"
+	H="$X86_SOURCE"
+	( cd "$HERE" && tar --no-xattrs -cf - $SOURCES ) \
+		| docker exec -i "$X86_CONTAINER" sh -c "
+			set -e
+			W=/tmp/rappmarket-cross-\$\$; mkdir -p \$W && cd \$W && tar xf -
+			CROSS=$G/cross-tools-x86_gcc2
+			GCCLIB=\$(ls -d \$CROSS/lib/gcc-lib/i586-pc-haiku/2.95.3-*)
+			O=$G/objects/haiku/x86_gcc2/release
+			SYSLIBS=\$(ls -d $G/build_packages/gcc_syslibs_devel-*/develop/lib | head -1)
+			INC=\"-I$H/headers/cpp -I$H/headers/glibc -I$H/headers/posix
+				-I$H/headers/build/gcc-2.95.3 -I$H/headers -I$H/headers/os
+				-I$H/headers/config\"
+			for d in app interface kernel locale package storage support; do
+				INC=\"\$INC -I$H/headers/os/\$d\"
+			done
+			\$CROSS/bin/i586-pc-haiku-g++ -c main.cpp -O2 -Wall -Wno-multichar \
+				-march=pentium -nostdinc -DARCH_x86 \$INC -o main.o >&2
+			\$CROSS/bin/i586-pc-haiku-g++ -nostdlib -Xlinker --no-undefined \
+				-Xlinker -soname=_APP_ -o RAppMarket \
+				\$O/system/glue/arch/x86/crti.o \$GCCLIB/crtbegin.o \
+				\$O/system/glue/start_dyn.o \$O/system/glue/init_term_dyn.o \
+				main.o \$O/kits/libbe.so \$O/kits/package/libpackage.so \
+				\$O/system/libroot/libroot.so $G/objects/haiku/x86_gcc2/packaging/packages_build/regular/hpkg_-haiku.hpkg/contents/lib/libstdc++.r4.so \
+				\$SYSLIBS/libgcc.a \$GCCLIB/crtend.o \$O/system/glue/arch/x86/crtn.o >&2
+			tar cf - RAppMarket; cd /; rm -rf \$W" \
+		| tar xf - -C "$OUT"
 	;;
 *)
-	echo "usage: $0 arm64|x86_64|x86" >&2
+	echo "usage: $0 arm64|x86_64|x86|gcc2" >&2
 	exit 1
 	;;
 esac
 
+attach_resources
 file "$OUT/RAppMarket"

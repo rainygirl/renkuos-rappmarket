@@ -1,7 +1,8 @@
 // UI text for R AppMarket in six languages, picked at startup from the
 // first language in Locale preferences this table covers (same approach
 // RSMB uses) -- falls back to English.
-#pragma once
+#ifndef RAPPMARKET_STRINGS_H
+#define RAPPMARKET_STRINGS_H
 
 #include <LocaleRoster.h>
 #include <Message.h>
@@ -154,3 +155,5 @@ TFInt2(StringKey key, int value1, int value2)
 }
 
 } // namespace rappmarket
+
+#endif // RAPPMARKET_STRINGS_H
