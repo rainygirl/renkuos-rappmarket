@@ -10,6 +10,16 @@ R AppMarket te permite explorar e instalar todas las apps de cada repositorio co
 
 Los paquetes instalados que tienen una versión más reciente en un repositorio se marcan con **actualización**, con ambas versiones bajo el nombre. **Mostrar: Actualizaciones** lista solo esos; el botón **Actualizar** de una fila actualiza ese paquete y **Actualizar todo** los actualiza todos con un solo `pkgman update`. Los repositorios se comprueban (`pkgman refresh`) al iniciar R AppMarket, y de nuevo con **Repositorios > Buscar actualizaciones**.
 
+## Seguridad
+
+- **Repositorio firmado.** Antes de instalar o actualizar nada, R AppMarket descarga `SHA256SUMS` y `SHA256SUMS.sig` de cada repositorio de pkgman.rainygirl.com, comprueba la firma Ed25519 con la clave incluida en la aplicación y se asegura de que el índice de paquetes que usará pkgman sea el firmado (pkgman comprueba cada paquete que descarga con ese índice). Un archivo de paquete que R AppMarket descarga por sí mismo se compara directamente con la lista. Si algo no coincide, no se instala nada. El resultado aparece en la parte inferior de la ventana. La huella SHA-256 de la clave (de su forma DER) es
+
+  `1d8a1481ca875e514d02c9ee36f1e95c3dadaa82e7505eef8aaae8208ce2b323`
+
+  Para comprobar un equipo a mano, descargue [verify-repo.sh](https://pkgman.rainygirl.com/verify-repo.sh) y ejecute `sh verify-repo.sh`; muestra la misma huella.
+- **Cambios seguros.** Cada cambio se consulta primero a pkgman sin llevarlo a cabo. Si pkgman también eliminara paquetes que no pidió eliminar, bajara otros a versiones anteriores o tocara el paquete del sistema (`haiku`, `haiku_loader`, `haiku_x86`), R AppMarket se detiene y enumera esos cambios.
+- **Volver atrás.** Haiku conserva los paquetes que reemplazó cada cambio (en `/boot/system/packages/administrative/state_*`). Si conservó una versión anterior de un paquete instalado, seleccione el paquete y pulse **Volver a &lt;versión&gt;**.
+
 ## Selecciones
 
 El menú **Selecciones** instala de una vez un conjunto de paquetes recomendados: **Usuarios coreanos** (método de entrada coreano, fuentes coreanas, R Chromium), **Desarrolladores** (git, GitHub CLI, lazygit, fzf, Go, Rust, Node.js, Python y más) y **Todo** (todas las aplicaciones y herramientas excepto los controladores de hardware). Las selecciones se definen en [bundles.txt](bundles.txt); cada paquete se busca en el repositorio de tu arquitectura y lo que falta se omite. Tus propias selecciones pueden ir en `~/config/settings/RAppMarket_bundles.txt`, con el mismo formato.

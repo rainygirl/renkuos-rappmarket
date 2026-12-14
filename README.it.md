@@ -10,6 +10,16 @@ R AppMarket ti permette di cercare e installare tutte le app di ogni repository 
 
 I pacchetti installati che hanno una versione più recente in un repository sono segnati con **aggiornamento**, con entrambe le versioni sotto il nome. **Mostra: Aggiornamenti** elenca solo quelli; il pulsante **Aggiorna** di una riga aggiorna quel pacchetto, **Aggiorna tutto** li aggiorna tutti con un solo `pkgman update`. I repository vengono controllati (`pkgman refresh`) all'avvio di R AppMarket e di nuovo con **Repository > Cerca aggiornamenti**.
 
+## Sicurezza
+
+- **Repository firmato.** Prima di installare o aggiornare qualsiasi cosa, R AppMarket scarica `SHA256SUMS` e `SHA256SUMS.sig` da ogni repository di pkgman.rainygirl.com, verifica la firma Ed25519 con la chiave inclusa nell'app e si assicura che l'indice dei pacchetti che pkgman userà sia quello firmato (pkgman controlla ogni pacchetto che scarica con quell'indice). Un file di pacchetto che R AppMarket scarica da sé viene confrontato direttamente con l'elenco. Se qualcosa non corrisponde, non viene installato nulla. Il risultato compare in fondo alla finestra. L'impronta SHA-256 della chiave (della sua forma DER) è
+
+  `1d8a1481ca875e514d02c9ee36f1e95c3dadaa82e7505eef8aaae8208ce2b323`
+
+  Per controllare a mano un computer, scarica [verify-repo.sh](https://pkgman.rainygirl.com/verify-repo.sh) ed esegui `sh verify-repo.sh`; mostra la stessa impronta.
+- **Modifiche sicure.** Ogni modifica viene prima chiesta a pkgman senza eseguirla. Se pkgman rimuoverebbe anche pacchetti che non hai chiesto di rimuovere, ne riporterebbe altri a versioni precedenti o toccherebbe il pacchetto di sistema (`haiku`, `haiku_loader`, `haiku_x86`), R AppMarket si ferma ed elenca quelle modifiche.
+- **Ripristino.** Haiku conserva i pacchetti sostituiti da ogni modifica (in `/boot/system/packages/administrative/state_*`). Se ha conservato una versione precedente di un pacchetto installato, seleziona il pacchetto e fai clic su **Ripristina &lt;versione&gt;**.
+
 ## Raccolte
 
 Il menu **Raccolte** installa in un colpo solo un insieme di pacchetti consigliati: **Utenti coreani** (metodo di input coreano, font coreani, R Chromium), **Sviluppatori** (git, GitHub CLI, lazygit, fzf, Go, Rust, Node.js, Python e altro) e **Tutto** (ogni app e strumento tranne i driver hardware). Le raccolte sono definite in [bundles.txt](bundles.txt); ogni pacchetto viene cercato nel repository della tua architettura e quelli che mancano vengono saltati. Le tue raccolte possono andare in `~/config/settings/RAppMarket_bundles.txt`, nello stesso formato.

@@ -10,6 +10,16 @@ R AppMarket은 Terminal에 `pkgman` 명령을 직접 치지 않고도, 창 하�
 
 저장소에 더 새 버전이 있는 설치된 패키지에는 **업데이트** 표시가 붙고, 이름 아래에 두 버전이 나옵니다. **보기: 업데이트**를 고르면 그 패키지만 보이고, 줄마다 있는 **업데이트** 버튼은 그 패키지를, **모두 업데이트**는 전부를 `pkgman update` 한 번으로 업데이트합니다. R AppMarket을 켤 때 저장소를 확인(`pkgman refresh`)하고, **저장소 > 업데이트 확인**으로 다시 확인할 수 있습니다.
 
+## 안전장치
+
+- **서명된 저장소.** 무엇이든 설치하거나 업데이트하기 전에 R AppMarket은 pkgman.rainygirl.com 저장소마다 `SHA256SUMS`와 `SHA256SUMS.sig`를 내려받아 앱에 들어 있는 키로 Ed25519 서명을 확인하고, pkgman이 사용할 패키지 색인이 서명된 것인지 확인합니다(pkgman은 내려받는 모든 패키지를 이 색인과 대조합니다). R AppMarket이 직접 내려받는 패키지 파일은 목록과 바로 대조합니다. 하나라도 맞지 않으면 아무것도 설치하지 않습니다. 결과는 창 아래쪽에 표시됩니다. 키의 SHA-256 지문(DER 형식 기준)은 다음과 같습니다.
+
+  `1d8a1481ca875e514d02c9ee36f1e95c3dadaa82e7505eef8aaae8208ce2b323`
+
+  직접 확인하려면 [verify-repo.sh](https://pkgman.rainygirl.com/verify-repo.sh)를 내려받아 `sh verify-repo.sh`를 실행하세요. 같은 지문이 출력됩니다.
+- **안전한 변경.** 모든 변경은 먼저 pkgman에 실행하지 않고 물어봅니다. 요청하지 않은 패키지를 제거하거나 다른 패키지를 이전 버전으로 내리거나 시스템 패키지(`haiku`, `haiku_loader`, `haiku_x86`)를 건드리게 되면, R AppMarket은 중단하고 그 변경 목록을 보여 줍니다.
+- **되돌리기.** Haiku는 변경할 때마다 교체된 패키지를 보관합니다(`/boot/system/packages/administrative/state_*`). 설치된 패키지의 이전 버전이 남아 있으면 패키지를 고르고 **&lt;버전&gt;(으)로 되돌리기**를 누르세요.
+
 ## 추천 묶음
 
 **추천 묶음** 메뉴로 추천 패키지 묶음을 한 번에 설치할 수 있습니다: **한국어 사용자**(한글 입력기, 한글 글꼴, R Chromium), **개발자**(git, GitHub CLI, lazygit, fzf, Go, Rust, Node.js, Python 등), **전부**(하드웨어 드라이버를 뺀 모든 앱과 도구). 묶음은 [bundles.txt](bundles.txt)에 정의되어 있고, 패키지마다 내 아키텍처의 저장소에 있는지 확인해 없는 것은 건너뜁니다. 나만의 묶음은 같은 형식으로 `~/config/settings/RAppMarket_bundles.txt`에 적으면 됩니다.

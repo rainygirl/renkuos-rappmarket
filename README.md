@@ -10,6 +10,16 @@ R AppMarket lets you browse and install every app in each repository it knows ab
 
 Installed packages that have a newer version in a repository are marked **update**, with both versions under the name. **Show: Updates** lists only those; a row's **Update** button updates that package, **Update all** updates every one of them in one `pkgman update`. The list is checked against the repositories (`pkgman refresh`) when R AppMarket starts, and again with **Repos > Check for Updates**.
 
+## Safety
+
+- **Signed repository.** Before it installs or updates anything, R AppMarket downloads `SHA256SUMS` and `SHA256SUMS.sig` from each pkgman.rainygirl.com repository, checks the Ed25519 signature with the key built into the app, and makes sure the package index pkgman will use is the signed one (pkgman checks every package it downloads against that index). A package file R AppMarket downloads itself is checked against the list directly. If anything does not match, nothing is installed. The result shows at the bottom of the window. The key's SHA-256 fingerprint (of its DER form) is
+
+  `1d8a1481ca875e514d02c9ee36f1e95c3dadaa82e7505eef8aaae8208ce2b323`
+
+  To check a machine by hand, download [verify-repo.sh](https://pkgman.rainygirl.com/verify-repo.sh) and run `sh verify-repo.sh`; it prints the same fingerprint.
+- **Safe changes.** Every change is first asked of pkgman without carrying it out. If pkgman would also remove packages you did not ask to remove, downgrade others, or touch the system package (`haiku`, `haiku_loader`, `haiku_x86`), R AppMarket stops and lists those changes.
+- **Revert.** Haiku keeps the packages each change replaced (in `/boot/system/packages/administrative/state_*`). When it kept an older version of an installed package, select the package and click **Revert to &lt;version&gt;**.
+
 ## Bundles
 
 The **Bundles** menu installs a recommended set of packages in one go: **Korean users** (Korean input method, Korean fonts, R Chromium), **Developers** (git, GitHub CLI, lazygit, fzf, Go, Rust, Node.js, Python and more) and **Everything** (every app and tool except hardware drivers). The sets are defined in [bundles.txt](bundles.txt); each package is checked against your architecture's repository, and what it does not have is skipped. Sets of your own can go in `~/config/settings/RAppMarket_bundles.txt`, in the same format.
