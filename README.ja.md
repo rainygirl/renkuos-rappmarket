@@ -32,6 +32,30 @@ R AppMarketを使うと、Terminalで`pkgman`コマンドを打たなくても�
 3. Terminalで確認を求められたら、**y**と入力して**Enter**キーを押します。
 4. 完了するとデスクトップに**R AppMarket**アイコンが表示されます。ダブルクリックするとアプリを探してインストールできます。
 
+## コマンド 1 行でインストール
+
+`install.sh` はアーキテクチャを調べて合うリポジトリを登録し (時計が狂っていれば先に合わせ、TLS のないイメージでは HTTP を使います)、R AppMarket をインストールします。Terminal で:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/rainygirl/renkuos-rappmarket/main/install.sh | sh
+```
+
+パッケージ名を渡すとそれをインストールします。アーキテクチャに関係なく同じ名前で使え、32 ビット x86 では `_x86` の名前を先に試します:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/rainygirl/renkuos-rappmarket/main/install.sh | sh -s -- rtiler rmemo
+```
+
+curl のないイメージ (最小イメージ) では openssl で取得します:
+
+```sh
+printf 'GET /rainygirl/renkuos-rappmarket/main/install.sh HTTP/1.0\r\nHost: raw.githubusercontent.com\r\n\r\n' | openssl s_client -quiet -connect raw.githubusercontent.com:443 -servername raw.githubusercontent.com 2>/dev/null > /tmp/i.raw
+{ while IFS= read -r l; do [ "$l" = $'\r' ] && break; done; cat; } < /tmp/i.raw > /tmp/install.sh
+sh /tmp/install.sh
+```
+
+`sh install.sh --help` でオプション (`--with-webpositive`、arm64 用 `--with-system`、`--repo-only`) を確認できます。
+
 ## ライセンス
 
 MIT。

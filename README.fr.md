@@ -32,6 +32,30 @@ Disponible pour **arm64**, **x86_64** et **x86** 32 bits (hybride gcc2).
 3. Si Terminal pose une question, tapez **y** puis appuyez sur **Entrée**.
 4. Une fois terminé, une icône **R AppMarket** apparaît sur le Bureau. Double-cliquez dessus pour parcourir et installer des applications.
 
+## Installer en une commande
+
+`install.sh` détecte l'architecture, ajoute le bon dépôt (en remettant d'abord l'horloge à l'heure si elle est fausse, et en passant par HTTP sur les images sans TLS) et installe R AppMarket. Dans Terminal :
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/rainygirl/renkuos-rappmarket/main/install.sh | sh
+```
+
+Donnez des noms de paquets pour installer ceux-là, avec le même nom sur toutes les architectures (sur x86 32 bits, le nom en `_x86` est essayé d'abord) :
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/rainygirl/renkuos-rappmarket/main/install.sh | sh -s -- rtiler rmemo
+```
+
+Sans curl (les images minimales n'en ont pas), récupérez-le avec openssl :
+
+```sh
+printf 'GET /rainygirl/renkuos-rappmarket/main/install.sh HTTP/1.0\r\nHost: raw.githubusercontent.com\r\n\r\n' | openssl s_client -quiet -connect raw.githubusercontent.com:443 -servername raw.githubusercontent.com 2>/dev/null > /tmp/i.raw
+{ while IFS= read -r l; do [ "$l" = $'\r' ] && break; done; cat; } < /tmp/i.raw > /tmp/install.sh
+sh /tmp/install.sh
+```
+
+`sh install.sh --help` liste les options (`--with-webpositive`, `--with-system` pour arm64, `--repo-only`).
+
 ## Licence
 
 MIT.

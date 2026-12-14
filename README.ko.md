@@ -32,6 +32,30 @@ R AppMarket은 Terminal에 `pkgman` 명령을 직접 치지 않고도, 창 하�
 3. Terminal이 뭔가 물어보면 **y**를 입력하고 **Enter**를 누르세요.
 4. 끝나면 데스크탑에 **R AppMarket** 아이콘이 생깁니다. 더블클릭하면 앱을 찾아보고 설치할 수 있습니다.
 
+## 명령 한 줄로 설치
+
+`install.sh`가 아키텍처를 알아내 맞는 저장소를 등록하고(시계가 틀리면 먼저 맞추고, TLS가 없는 이미지에서는 HTTP로 대신합니다) R AppMarket을 설치합니다. Terminal에서:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/rainygirl/renkuos-rappmarket/main/install.sh | sh
+```
+
+패키지 이름을 주면 그 패키지를 설치합니다. 아키텍처와 상관없이 같은 이름을 쓰면 되고, 32비트 x86에서는 `_x86` 이름을 먼저 시도합니다:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/rainygirl/renkuos-rappmarket/main/install.sh | sh -s -- rtiler rmemo
+```
+
+curl이 없는 이미지(최소 이미지)에서는 openssl로 받습니다:
+
+```sh
+printf 'GET /rainygirl/renkuos-rappmarket/main/install.sh HTTP/1.0\r\nHost: raw.githubusercontent.com\r\n\r\n' | openssl s_client -quiet -connect raw.githubusercontent.com:443 -servername raw.githubusercontent.com 2>/dev/null > /tmp/i.raw
+{ while IFS= read -r l; do [ "$l" = $'\r' ] && break; done; cat; } < /tmp/i.raw > /tmp/install.sh
+sh /tmp/install.sh
+```
+
+`sh install.sh --help`로 옵션(`--with-webpositive`, arm64용 `--with-system`, `--repo-only`)을 볼 수 있습니다.
+
 ## 라이선스
 
 MIT.
