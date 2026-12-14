@@ -40,15 +40,18 @@ REMOTE="/tmp/rappmarket-hpkg.$$"
 trap 'rm -rf "$STAGE"; docker exec "$CONTAINER" rm -rf "$REMOTE" 2> /dev/null' EXIT
 
 D="$STAGE/root"
-mkdir -p "$D/apps" "$D/data/deskbar/menu/Applications" "$D/data/rappmarket" \
+mkdir -p "$D/apps" "$D/bin" "$D/data/deskbar/menu/Applications" "$D/data/rappmarket" \
 	"$D/documentation/packages/$NAME"
 cp "$BINARY" "$D/apps/R AppMarket"
 ln -s "../../../../apps/R AppMarket" "$D/data/deskbar/menu/Applications/R AppMarket"
 cp "$HERE/bundles.txt" "$D/data/rappmarket/bundles.txt"
+# Command-line companions: the package health check and the signature check
+cp "$HERE/doctor/renku-doctor.sh" "$D/bin/renku-doctor"
+cp "$HERE/doctor/verify-repo.sh" "$D/bin/verify-repo"
 cp "$HERE"/LICENSE "$HERE"/README*.md "$D/documentation/packages/$NAME/"
 find "$D" -type d -exec chmod 755 {} +
 find "$D" -type f -exec chmod 644 {} +
-chmod 755 "$D/apps/R AppMarket"
+chmod 755 "$D/apps/R AppMarket" "$D/bin/renku-doctor" "$D/bin/verify-repo"
 
 sed -e "s/@NAME@/$NAME/g" -e "s/@VERSION@/$VERSION/" \
 	-e "s/@PROVIDES_VERSION@/${VERSION%-*}/g" -e "s/@ARCH@/$PKGARCH/" \
