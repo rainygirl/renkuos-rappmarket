@@ -34,6 +34,7 @@ ARCH="$1"
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
 OUT="$HERE/dist/$ARCH"
 mkdir -p "$OUT"
+rm -f "$OUT/RAppMarket"
 
 ARM64_CONTAINER="${ARM64_CONTAINER:-haiku-builder}"
 ARM64_GENERATED="${ARM64_GENERATED:-/root/renku-arm64-work/generated.arm64}"

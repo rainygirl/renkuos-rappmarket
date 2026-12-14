@@ -2,7 +2,7 @@ resource app_signature "application/x-vnd.RENKU-AppMarket";
 
 resource app_version {
 	major  = 1,
-	middle = 0,
+	middle = 1,
 	minor  = 0,
 
 	/* 0 = development	1 = alpha			2 = beta
