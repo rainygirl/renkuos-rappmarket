@@ -60,6 +60,7 @@ using BPackageKit::BRepositoryCache;
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <stdlib.h>
 #include <cstring>
 #include <map>
 #include <new>
@@ -3975,9 +3976,41 @@ public:
 	}
 };
 
+// On x86_gcc2 some command-line tools exist only for the x86 secondary
+// architecture (curl comes as curl_x86, in bin/x86), and an app started
+// from Tracker or Deskbar has no bin/x86 in its PATH. Append those
+// directories, after the primary ones, so the curl calls here find it.
+static void
+AddSecondaryArchBinsToPath()
+{
+	static const char* const kDirs[] = {
+		"/boot/home/config/non-packaged/bin/x86",
+		"/boot/home/config/bin/x86",
+		"/boot/system/non-packaged/bin/x86",
+		"/boot/system/bin/x86",
+	};
+	const char* current = getenv("PATH");
+	BString path(current != NULL ? current : "/bin");
+	BString padded(":");
+	padded << path << ":";
+	for (size_t i = 0; i < sizeof(kDirs) / sizeof(kDirs[0]); i++) {
+		BString entry(":");
+		entry << kDirs[i] << ":";
+		if (padded.FindFirst(entry) >= 0)
+			continue;
+		BEntry dir(kDirs[i]);
+		if (!dir.IsDirectory())
+			continue;
+		path << ":" << kDirs[i];
+		padded << kDirs[i] << ":";
+	}
+	setenv("PATH", path.String(), 1);
+}
+
 int
 main()
 {
+	AddSecondaryArchBinsToPath();
 	AppMarketApp app;
 	app.Run();
 	return 0;
