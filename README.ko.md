@@ -10,6 +10,10 @@ R AppMarket은 Terminal에 `pkgman` 명령을 직접 치지 않고도, 창 하�
 
 저장소에 더 새 버전이 있는 설치된 패키지에는 **업데이트** 표시가 붙고, 이름 아래에 두 버전이 나옵니다. **보기: 업데이트**를 고르면 그 패키지만 보이고, 줄마다 있는 **업데이트** 버튼은 그 패키지를, **모두 업데이트**는 전부를 `pkgman update` 한 번으로 업데이트합니다. R AppMarket을 켤 때 저장소를 확인(`pkgman refresh`)하고, **저장소 > 업데이트 확인**으로 다시 확인할 수 있습니다.
 
+## 추천 묶음
+
+**추천 묶음** 메뉴로 추천 패키지 묶음을 한 번에 설치할 수 있습니다: **한국어 사용자**(한글 입력기, 한글 글꼴, R Chromium), **개발자**(git, GitHub CLI, lazygit, fzf, Go, Rust, Node.js, Python 등), **전부**(하드웨어 드라이버를 뺀 모든 앱과 도구). 묶음은 [bundles.txt](bundles.txt)에 정의되어 있고, 패키지마다 내 아키텍처의 저장소에 있는지 확인해 없는 것은 건너뜁니다. 나만의 묶음은 같은 형식으로 `~/config/settings/RAppMarket_bundles.txt`에 적으면 됩니다.
+
 ## 설치
 
 **arm64**, **x86_64**, 32비트 **x86**(gcc2 하이브리드)에서 설치할 수 있습니다.
@@ -50,6 +54,12 @@ curl -fsSL https://raw.githubusercontent.com/rainygirl/renkuos-rappmarket/main/i
 curl -fsSL https://raw.githubusercontent.com/rainygirl/renkuos-rappmarket/main/install.sh | sh -s -- rtiler rmemo
 ```
 
+추천 묶음도 설치할 수 있습니다 (`--list-bundles`로 이 컴퓨터에서 각 묶음에 무엇이 들어가는지 볼 수 있습니다):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/rainygirl/renkuos-rappmarket/main/install.sh | sh -s -- --bundle korean
+```
+
 curl이 없는 이미지(최소 이미지)에서는 openssl로 받습니다:
 
 ```sh
@@ -58,7 +68,7 @@ printf 'GET /rainygirl/renkuos-rappmarket/main/install.sh HTTP/1.0\r\nHost: raw.
 sh /tmp/install.sh
 ```
 
-`sh install.sh --help`로 옵션(`--with-webpositive`, arm64용 `--with-system`, `--repo-only`)을 볼 수 있습니다.
+`sh install.sh --help`로 옵션(`--with-webpositive`, arm64용 `--with-system`, `--repo-only`, `--bundle`, `--list-bundles`)을 볼 수 있습니다.
 
 ## 라이선스
 

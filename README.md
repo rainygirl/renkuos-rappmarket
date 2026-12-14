@@ -10,6 +10,10 @@ R AppMarket lets you browse and install every app in each repository it knows ab
 
 Installed packages that have a newer version in a repository are marked **update**, with both versions under the name. **Show: Updates** lists only those; a row's **Update** button updates that package, **Update all** updates every one of them in one `pkgman update`. The list is checked against the repositories (`pkgman refresh`) when R AppMarket starts, and again with **Repos > Check for Updates**.
 
+## Bundles
+
+The **Bundles** menu installs a recommended set of packages in one go: **Korean users** (Korean input method, Korean fonts, R Chromium), **Developers** (git, GitHub CLI, lazygit, fzf, Go, Rust, Node.js, Python and more) and **Everything** (every app and tool except hardware drivers). The sets are defined in [bundles.txt](bundles.txt); each package is checked against your architecture's repository, and what it does not have is skipped. Sets of your own can go in `~/config/settings/RAppMarket_bundles.txt`, in the same format.
+
 ## Install
 
 Available for **arm64**, **x86_64**, and 32-bit **x86** (gcc2 hybrid).
@@ -50,6 +54,12 @@ Name packages to install those instead, on any architecture (`_x86` names are tr
 curl -fsSL https://raw.githubusercontent.com/rainygirl/renkuos-rappmarket/main/install.sh | sh -s -- rtiler rmemo
 ```
 
+Or a bundle (`--list-bundles` shows what each one holds on this machine):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/rainygirl/renkuos-rappmarket/main/install.sh | sh -s -- --bundle korean
+```
+
 Without curl (the minimum images have none), fetch it with openssl:
 
 ```sh
@@ -58,7 +68,7 @@ printf 'GET /rainygirl/renkuos-rappmarket/main/install.sh HTTP/1.0\r\nHost: raw.
 sh /tmp/install.sh
 ```
 
-`sh install.sh --help` lists the options (`--with-webpositive`, `--with-system` for arm64, `--repo-only`).
+`sh install.sh --help` lists the options (`--with-webpositive`, `--with-system` for arm64, `--repo-only`, `--bundle`, `--list-bundles`).
 
 ## License
 

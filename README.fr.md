@@ -10,6 +10,10 @@ R AppMarket vous permet de parcourir et d'installer toutes les applications de c
 
 Les paquets installés dont un dépôt propose une version plus récente sont marqués **mise à jour**, avec les deux versions sous le nom. **Afficher : Mises à jour** ne liste qu'eux ; le bouton **Mettre à jour** d'une ligne met à jour ce paquet, **Tout mettre à jour** les met tous à jour en un seul `pkgman update`. Les dépôts sont vérifiés (`pkgman refresh`) au lancement de R AppMarket, et de nouveau avec **Dépôts > Rechercher des mises à jour**.
 
+## Sélections
+
+Le menu **Sélections** installe d'un coup un ensemble de paquets recommandés : **Utilisateurs coréens** (méthode de saisie coréenne, polices coréennes, R Chromium), **Développeurs** (git, GitHub CLI, lazygit, fzf, Go, Rust, Node.js, Python, etc.) et **Tout** (toutes les applications et tous les outils sauf les pilotes matériels). Les sélections sont définies dans [bundles.txt](bundles.txt) ; chaque paquet est cherché dans le dépôt de votre architecture, et ceux qui y manquent sont ignorés. Vos propres sélections peuvent aller dans `~/config/settings/RAppMarket_bundles.txt`, au même format.
+
 ## Installation
 
 Disponible pour **arm64**, **x86_64** et **x86** 32 bits (hybride gcc2).
@@ -50,6 +54,12 @@ Donnez des noms de paquets pour installer ceux-là, avec le même nom sur toutes
 curl -fsSL https://raw.githubusercontent.com/rainygirl/renkuos-rappmarket/main/install.sh | sh -s -- rtiler rmemo
 ```
 
+Ou une sélection (`--list-bundles` montre ce que chacune contient sur cette machine) :
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/rainygirl/renkuos-rappmarket/main/install.sh | sh -s -- --bundle korean
+```
+
 Sans curl (les images minimales n'en ont pas), récupérez-le avec openssl :
 
 ```sh
@@ -58,7 +68,7 @@ printf 'GET /rainygirl/renkuos-rappmarket/main/install.sh HTTP/1.0\r\nHost: raw.
 sh /tmp/install.sh
 ```
 
-`sh install.sh --help` liste les options (`--with-webpositive`, `--with-system` pour arm64, `--repo-only`).
+`sh install.sh --help` liste les options (`--with-webpositive`, `--with-system` pour arm64, `--repo-only`, `--bundle`, `--list-bundles`).
 
 ## Licence
 

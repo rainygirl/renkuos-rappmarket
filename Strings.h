@@ -63,6 +63,14 @@ enum StringKey {
 	kInstalledVersion,     // "Installed version: %s"
 	kAvailableVersion,     // "Available version: %s"
 	kMenuCheckUpdates,
+	kMenuBundles,          // "Bundles" menu title: recommended sets
+	kMenuBundlesEmpty,     // disabled placeholder when no bundle applies
+	kBundleToInstall,      // "To install (%d):"
+	kBundleAlreadyInstalled, // "Already installed (%d):"
+	kBundleAllInstalled,
+	kBundleInstallButton,
+	kOKButton,
+	kAddingRepo,           // "Adding the repository %s..." (install log)
 	kStringCount
 };
 
@@ -120,6 +128,14 @@ static const char* kTable[kStringCount][6] = {
 	/* kInstalledVersion    */ {"Installed version: %s", "설치된 버전: %s", "インストール済みのバージョン: %s", "Versione installata: %s", "Version installée : %s", "Versión instalada: %s"},
 	/* kAvailableVersion    */ {"Available version: %s", "새 버전: %s", "新しいバージョン: %s", "Versione disponibile: %s", "Version disponible : %s", "Versión disponible: %s"},
 	/* kMenuCheckUpdates    */ {"Check for Updates", "업데이트 확인", "アップデートを確認", "Cerca aggiornamenti", "Rechercher des mises à jour", "Buscar actualizaciones"},
+	/* kMenuBundles         */ {"Bundles", "추천 묶음", "おすすめセット", "Raccolte", "Sélections", "Selecciones"},
+	/* kMenuBundlesEmpty    */ {"No bundles for this architecture", "이 아키텍처용 묶음 없음", "このアーキテクチャ用のセットはありません", "Nessuna raccolta per questa architettura", "Aucune sélection pour cette architecture", "No hay selecciones para esta arquitectura"},
+	/* kBundleToInstall     */ {"To install (%d):", "설치할 패키지 (%d개):", "インストールするもの (%d):", "Da installare (%d):", "À installer (%d) :", "Por instalar (%d):"},
+	/* kBundleAlreadyInstalled */ {"Already installed (%d):", "이미 설치됨 (%d개):", "インストール済み (%d):", "Già installati (%d):", "Déjà installés (%d) :", "Ya instalados (%d):"},
+	/* kBundleAllInstalled  */ {"Everything in this bundle is already installed.", "이 묶음의 패키지는 모두 설치되어 있습니다.", "このセットはすべてインストール済みです。", "Tutto il contenuto di questa raccolta è già installato.", "Tout le contenu de cette sélection est déjà installé.", "Todo lo de esta selección ya está instalado."},
+	/* kBundleInstallButton */ {"Install all", "모두 설치", "すべてインストール", "Installa tutto", "Tout installer", "Instalar todo"},
+	/* kOKButton            */ {"OK", "확인", "OK", "OK", "OK", "Aceptar"},
+	/* kAddingRepo          */ {"Adding the repository %s...", "%s 저장소를 추가하는 중...", "リポジトリ %s を追加中...", "Aggiunta del repository %s...", "Ajout du dépôt %s...", "Añadiendo el repositorio %s..."},
 };
 
 static const char* kLanguageCodes[6] = {"en", "ko", "ja", "it", "fr", "es"};
@@ -142,12 +158,19 @@ DetectLanguageIndex()
 	return 0; // English
 }
 
-inline const char*
-T(StringKey key)
+// 0 = en, 1 = ko, 2 = ja, 3 = it, 4 = fr, 5 = es (kLanguageCodes).
+inline int
+LanguageIndex()
 {
 	if (sLanguageIndex < 0)
 		sLanguageIndex = DetectLanguageIndex();
-	return kTable[key][sLanguageIndex];
+	return sLanguageIndex;
+}
+
+inline const char*
+T(StringKey key)
+{
+	return kTable[key][LanguageIndex()];
 }
 
 inline BString

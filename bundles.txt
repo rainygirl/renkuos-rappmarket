@@ -1,0 +1,84 @@
+# R AppMarket bundles: recommended sets of packages, installed together.
+#
+# Read by R AppMarket (Bundles menu) and by install.sh (--bundle <id>). One
+# file for every architecture: each package is checked against the
+# repository of the machine it is installed on, and what that architecture
+# does not have is skipped.
+#
+#   bundle <id>                  starts a bundle; <id> is what install.sh takes
+#   title <text>                 English name
+#   title.<lang> <text>          translations: ko ja it fr es
+#   about <text>                 one line, English
+#   about.<lang> <text>          translations
+#   package <name> [<name> ...]  one package: the first name this
+#                                architecture's repository has is installed
+#                                (alternatives, e.g. golang_bin golang)
+#   all                          every package of the architecture's repository
+#   except <name> ...            left out of "all"
+#
+# On 32-bit x86 (x86_gcc2) <name>_x86 is tried before <name>. A name ending
+# in @webpositive comes from the <arch>-webpositive repository, which is
+# registered when the bundle needs it.
+
+bundle korean
+title Korean users
+title.ko 한국어 사용자
+title.ja 韓国語ユーザー
+title.it Utenti coreani
+title.fr Utilisateurs coréens
+title.es Usuarios coreanos
+about Korean input method, Korean fonts and a web browser.
+about.ko 한글 입력기, 한글 글꼴, 웹 브라우저.
+about.ja 韓国語入力メソッド、韓国語フォント、ウェブブラウザー。
+about.it Metodo di input coreano, font coreani e un browser web.
+about.fr Méthode de saisie coréenne, polices coréennes et un navigateur web.
+about.es Método de entrada coreano, fuentes coreanas y un navegador web.
+package koreanime
+package koreanpack
+package noto_sans_cjk_kr@webpositive
+package rchromium
+
+bundle developers
+title Developers
+title.ko 개발자
+title.ja 開発者
+title.it Sviluppatori
+title.fr Développeurs
+title.es Desarrolladores
+about Git and GitHub tools, Go, Rust, Node.js, Python and command-line helpers.
+about.ko Git·GitHub 도구, Go, Rust, Node.js, Python, 명령줄 도구.
+about.ja Git・GitHub ツール、Go、Rust、Node.js、Python、コマンドラインツール。
+about.it Strumenti Git e GitHub, Go, Rust, Node.js, Python e utilità da riga di comando.
+about.fr Outils Git et GitHub, Go, Rust, Node.js, Python et utilitaires en ligne de commande.
+about.es Herramientas de Git y GitHub, Go, Rust, Node.js, Python y utilidades de línea de comandos.
+package git
+package github_cli
+package lazygit
+package fzf
+package golang_bin golang
+package rust_bin
+package nodejs_bin
+package python3.14
+package hugo
+package caddy
+package htop
+package fastfetch
+package curl
+package wget
+
+bundle everything
+title Everything
+title.ko 전부
+title.ja すべて
+title.it Tutto
+title.fr Tout
+title.es Todo
+about Every app and tool of this architecture's repository, except hardware drivers.
+about.ko 하드웨어 드라이버를 뺀, 이 아키텍처 저장소의 모든 앱과 도구.
+about.ja ハードウェアドライバーを除く、このアーキテクチャのリポジトリのすべてのアプリとツール。
+about.it Tutte le app e gli strumenti del repository di questa architettura, tranne i driver hardware.
+about.fr Toutes les applications et tous les outils du dépôt de cette architecture, sauf les pilotes matériels.
+about.es Todas las aplicaciones y herramientas del repositorio de esta arquitectura, excepto los controladores de hardware.
+all
+except rappmarket gcc gcc_syslibs_devel haiku_devel
+except gma500 msvdx_firmware macbook_fnkey macbook_touchpad macbook_webcam_patch

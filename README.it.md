@@ -10,6 +10,10 @@ R AppMarket ti permette di cercare e installare tutte le app di ogni repository 
 
 I pacchetti installati che hanno una versione più recente in un repository sono segnati con **aggiornamento**, con entrambe le versioni sotto il nome. **Mostra: Aggiornamenti** elenca solo quelli; il pulsante **Aggiorna** di una riga aggiorna quel pacchetto, **Aggiorna tutto** li aggiorna tutti con un solo `pkgman update`. I repository vengono controllati (`pkgman refresh`) all'avvio di R AppMarket e di nuovo con **Repository > Cerca aggiornamenti**.
 
+## Raccolte
+
+Il menu **Raccolte** installa in un colpo solo un insieme di pacchetti consigliati: **Utenti coreani** (metodo di input coreano, font coreani, R Chromium), **Sviluppatori** (git, GitHub CLI, lazygit, fzf, Go, Rust, Node.js, Python e altro) e **Tutto** (ogni app e strumento tranne i driver hardware). Le raccolte sono definite in [bundles.txt](bundles.txt); ogni pacchetto viene cercato nel repository della tua architettura e quelli che mancano vengono saltati. Le tue raccolte possono andare in `~/config/settings/RAppMarket_bundles.txt`, nello stesso formato.
+
 ## Installazione
 
 Disponibile per **arm64**, **x86_64** e **x86** a 32 bit (ibrido gcc2).
@@ -50,6 +54,12 @@ Indicando dei pacchetti installa quelli, con lo stesso nome su ogni architettura
 curl -fsSL https://raw.githubusercontent.com/rainygirl/renkuos-rappmarket/main/install.sh | sh -s -- rtiler rmemo
 ```
 
+Oppure una raccolta (`--list-bundles` mostra cosa contiene ciascuna su questa macchina):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/rainygirl/renkuos-rappmarket/main/install.sh | sh -s -- --bundle korean
+```
+
 Senza curl (le immagini minime non l'hanno), scaricalo con openssl:
 
 ```sh
@@ -58,7 +68,7 @@ printf 'GET /rainygirl/renkuos-rappmarket/main/install.sh HTTP/1.0\r\nHost: raw.
 sh /tmp/install.sh
 ```
 
-`sh install.sh --help` elenca le opzioni (`--with-webpositive`, `--with-system` per arm64, `--repo-only`).
+`sh install.sh --help` elenca le opzioni (`--with-webpositive`, `--with-system` per arm64, `--repo-only`, `--bundle`, `--list-bundles`).
 
 ## Licenza
 

@@ -13,6 +13,7 @@
 #include <Directory.h>
 #include <Entry.h>
 #include <File.h>
+#include <Invoker.h>
 #include <FindDirectory.h>
 #include <LayoutBuilder.h>
 #include <ListItem.h>
@@ -222,6 +223,8 @@ static const uint32 kMsgInstallLog = 'RInL';
 static const uint32 kMsgStatusDone = 'RStD';
 static const uint32 kMsgUpdateAll = 'RUpA';
 static const uint32 kMsgCheckUpdates = 'RChk';
+static const uint32 kMsgBundle = 'RBnd';
+static const uint32 kMsgBundleConfirm = 'RBnC';
 
 // What a pkgman job does (InstallJob::kind, PackageItem's busy state).
 enum JobKind { kJobInstall, kJobUninstall, kJobUpdate };
@@ -845,6 +848,8 @@ struct InstallJob {
 	// listed it from.
 	BStringList versions;
 	BStringList repoUrls;
+	// Repositories to register first (a bundle's @webpositive packages).
+	BStringList addRepos;
 };
 
 // Repos the user has added beyond the built-in kRepos table (see
@@ -1774,6 +1779,16 @@ InstallThreadFunc(void* data)
 	}
 
 	static const char* kVerbs[] = { "install", "uninstall", "update" };
+	for (int32 i = 0; i < job->addRepos.CountStrings(); i++) {
+		const BString& url = job->addRepos.StringAt(i);
+		if (IsRepoKnown(url.String()))
+			continue;
+		SendLog(job->target, TF(kAddingRepo, url.String()));
+		BString addCmd("pkgman add-repo ");
+		addCmd << ShellQuote(url) << " < /dev/null >/dev/null 2>&1";
+		RunCaptured(addCmd.String());
+	}
+
 	BString cmd("pkgman ");
 	cmd << kVerbs[job->kind] << " -y";
 	// Package names come only from packages.txt, a trusted source we just
@@ -1837,6 +1852,275 @@ InstallThreadFunc(void* data)
 	return 0;
 }
 
+
+// --- bundles --------------------------------------------------------------
+//
+// Recommended sets of packages, defined in bundles.txt (see the file for
+// its format): the copy on GitHub's main branch when it can be fetched, so
+// a set can change without a new R AppMarket, else the one this package
+// installed; plus the user's own RAppMarket_bundles.txt in the settings
+// folder, if there is one. Each set is resolved here against this
+// architecture's repository: what it lacks is skipped.
+
+static const char* kBundlesURL
+	= "https://raw.githubusercontent.com/rainygirl/renkuos-rappmarket/main/bundles.txt";
+static const char* kRepoBase = "https://pkgman.rainygirl.com/";
+
+struct BundleDef {
+	BString id;
+	BString title[6];
+	BString about[6];
+	// One entry per "package" line: its alternatives, in order.
+	std::vector<BStringList> packages;
+	bool all;
+	BStringList except;
+
+	BundleDef() : all(false) {}
+};
+
+static BString
+ReadTextFile(const char* path)
+{
+	BString text;
+	BFile file(path, B_READ_ONLY);
+	off_t size;
+	if (file.InitCheck() != B_OK || file.GetSize(&size) != B_OK || size <= 0
+			|| size > 1024 * 1024)
+		return text;
+	char* buffer = text.LockBuffer((int32)size + 1);
+	ssize_t read = file.Read(buffer, (size_t)size);
+	text.UnlockBuffer(read > 0 ? (int32)read : 0);
+	return text;
+}
+
+static void
+SplitWords(const BString& text, BStringList* words)
+{
+	int32 i = 0;
+	while (i < text.Length()) {
+		while (i < text.Length() && isspace((unsigned char)text[i]))
+			i++;
+		int32 start = i;
+		while (i < text.Length() && !isspace((unsigned char)text[i]))
+			i++;
+		if (i > start)
+			words->Add(BString(text.String() + start, i - start));
+	}
+}
+
+static void
+ParseBundles(const BString& text, std::vector<BundleDef>* bundles)
+{
+	int32 start = 0;
+	while (start < text.Length()) {
+		int32 nl = text.FindFirst('\n', start);
+		int32 end = nl >= 0 ? nl : text.Length();
+		BString line(text.String() + start, end - start);
+		start = end + 1;
+		line.Trim();
+		if (line.Length() == 0 || line[0] == '#')
+			continue;
+
+		BString key = line;
+		BString rest;
+		int32 space = 0;
+		while (space < line.Length() && !isspace((unsigned char)line[space]))
+			space++;
+		if (space < line.Length()) {
+			key.SetTo(line.String(), space);
+			rest.SetTo(line.String() + space);
+			rest.Trim();
+		}
+
+		if (key == "bundle") {
+			bundles->push_back(BundleDef());
+			bundles->back().id = rest;
+			continue;
+		}
+		if (bundles->empty())
+			continue;
+		BundleDef& bundle = bundles->back();
+
+		if (key == "package") {
+			BStringList alternatives;
+			SplitWords(rest, &alternatives);
+			if (alternatives.CountStrings() > 0)
+				bundle.packages.push_back(alternatives);
+		} else if (key == "all")
+			bundle.all = true;
+		else if (key == "except")
+			SplitWords(rest, &bundle.except);
+		else if (key.FindFirst("title") == 0 || key.FindFirst("about") == 0) {
+			BString* field = key.FindFirst("title") == 0 ? bundle.title : bundle.about;
+			if (key.Length() == 5)
+				field[0] = rest;
+			for (int l = 1; l < 6; l++) {
+				BString localized(key.String(), 5);
+				localized << "." << kLanguageCodes[l];
+				if (key == localized)
+					field[l] = rest;
+			}
+		}
+	}
+}
+
+// The package lists bundles are resolved against: "" = this
+// architecture's repository, "webpositive" = <arch>-webpositive, ...
+typedef std::map<BString, BStringList> RepoListMap;
+
+static BString
+RepoURLForFamily(const BString& family)
+{
+	BString url(kRepoBase);
+	url << PackageArch();
+	if (family.Length() > 0)
+		url << "-" << family;
+	return url;
+}
+
+static void
+SplitLines(const BString& text, BStringList* lines)
+{
+	int32 start = 0;
+	while (start < text.Length()) {
+		int32 nl = text.FindFirst('\n', start);
+		int32 end = nl >= 0 ? nl : text.Length();
+		BString line(text.String() + start, end - start);
+		line.Trim();
+		if (line.Length() > 0)
+			lines->Add(line);
+		start = end + 1;
+	}
+}
+
+static bool
+IsX86Gcc2()
+{
+	return strcmp(PackageArch(), "x86_gcc2") == 0;
+}
+
+// The name `wanted` has in `list` on this architecture: <name>_x86 before
+// <name> on x86_gcc2. Empty when neither is there.
+static BString
+PickAvailable(const BString& wanted, const BStringList& list)
+{
+	if (IsX86Gcc2() && wanted.FindLast("_x86") != wanted.Length() - 4) {
+		BString x86(wanted);
+		x86 << "_x86";
+		if (list.HasString(x86))
+			return x86;
+	}
+	return list.HasString(wanted) ? wanted : BString();
+}
+
+static void
+AddUnique(BStringList* list, const BString& value)
+{
+	if (!list->HasString(value))
+		list->Add(value);
+}
+
+// Resolves `bundle` against the repositories' package lists (fetched into
+// `lists` as needed) into the package names to install and the
+// repositories they need.
+static void
+ResolveBundle(const BundleDef& bundle, RepoListMap* lists, BStringList* packages,
+	BStringList* repos)
+{
+	for (size_t i = 0; i < bundle.packages.size(); i++) {
+		const BStringList& alternatives = bundle.packages[i];
+		for (int32 a = 0; a < alternatives.CountStrings(); a++) {
+			BString name(alternatives.StringAt(a));
+			BString family;
+			int32 at = name.FindFirst('@');
+			if (at >= 0) {
+				family.SetTo(name.String() + at + 1);
+				name.Truncate(at);
+			}
+			if (lists->find(family) == lists->end()) {
+				BString cmd("curl -fsS '");
+				cmd << RepoURLForFamily(family) << "/packages.txt' 2>/dev/null";
+				SplitLines(RunCaptured(cmd.String()), &(*lists)[family]);
+			}
+			BString picked = PickAvailable(name, (*lists)[family]);
+			if (picked.Length() == 0)
+				continue;
+			AddUnique(packages, picked);
+			if (family.Length() > 0)
+				AddUnique(repos, RepoURLForFamily(family));
+			break;
+		}
+	}
+
+	if (bundle.all) {
+		const BStringList& list = (*lists)[BString()];
+		for (int32 i = 0; i < list.CountStrings(); i++) {
+			const BString& name = list.StringAt(i);
+			BString base(name);
+			if (base.FindLast("_x86") == base.Length() - 4 && base.Length() > 4)
+				base.Truncate(base.Length() - 4);
+			if (bundle.except.HasString(name) || bundle.except.HasString(base))
+				continue;
+			// x86_gcc2 lists some apps twice (gcc2 and _x86 builds).
+			if (base == name && IsX86Gcc2()) {
+				BString x86(name);
+				x86 << "_x86";
+				if (list.HasString(x86))
+					continue;
+			}
+			AddUnique(packages, name);
+		}
+	}
+}
+
+// Adds a "bundle" message per bundle that has anything for this
+// architecture: "title", "about" (in the UI language), "package" and
+// "repo" strings. `mainList` is this architecture's packages.txt.
+static void
+LoadBundles(const BString& mainList, BMessage* reply)
+{
+	BString fetch("curl -fsSL '");
+	fetch << kBundlesURL << "' 2>/dev/null";
+	BString text = RunCaptured(fetch.String());
+	if (text.FindFirst("bundle ") < 0) {
+		BPath path;
+		if (find_directory(B_SYSTEM_DATA_DIRECTORY, &path) == B_OK) {
+			path.Append("rappmarket/bundles.txt");
+			text = ReadTextFile(path.Path());
+		}
+	}
+	BPath userPath;
+	if (find_directory(B_USER_SETTINGS_DIRECTORY, &userPath) == B_OK) {
+		userPath.Append("RAppMarket_bundles.txt");
+		text << "\n" << ReadTextFile(userPath.Path());
+	}
+
+	std::vector<BundleDef> bundles;
+	ParseBundles(text, &bundles);
+
+	RepoListMap lists;
+	SplitLines(mainList, &lists[BString()]);
+	int language = LanguageIndex();
+	for (size_t i = 0; i < bundles.size(); i++) {
+		BStringList packages, repos;
+		ResolveBundle(bundles[i], &lists, &packages, &repos);
+		if (packages.CountStrings() == 0)
+			continue;
+		const BundleDef& def = bundles[i];
+		BMessage bundle;
+		bundle.AddString("id", def.id);
+		bundle.AddString("title", def.title[language].Length() > 0
+			? def.title[language] : (def.title[0].Length() > 0 ? def.title[0] : def.id));
+		bundle.AddString("about", def.about[language].Length() > 0
+			? def.about[language] : def.about[0]);
+		for (int32 p = 0; p < packages.CountStrings(); p++)
+			bundle.AddString("package", packages.StringAt(p));
+		for (int32 r = 0; r < repos.CountStrings(); r++)
+			bundle.AddString("repo", repos.StringAt(r));
+		reply->AddMessage("bundle", &bundle);
+	}
+}
+
 // Appends every non-blank, trimmed line of `listing` to `names` as a
 // "package"/"repo"/"repourl" triple (parallel arrays, same index),
 // skipping any package name already present -- a package can
@@ -1883,6 +2167,8 @@ RefreshThreadFunc(void* data)
 
 	BMessage done(kMsgRefreshDone);
 	bool any = false;
+	BString mainList;
+	BString mainUrl = RepoURLForFamily(BString());
 	for (int32 i = 0; i < job->repoUrls->CountItems(); i++) {
 		const BString& url = *job->repoUrls->ItemAt(i);
 
@@ -1895,6 +2181,8 @@ RefreshThreadFunc(void* data)
 		BString listCmd("curl -fsS '");
 		listCmd << url << "/packages.txt' 2>/dev/null";
 		BString listing = RunCaptured(listCmd.String());
+		if (url == mainUrl)
+			mainList = listing;
 		if (listing.Length() > 0) {
 			any = true;
 			AppendUniqueLines(listing, HostFromURL(url.String()).String(),
@@ -1920,6 +2208,8 @@ RefreshThreadFunc(void* data)
 		done.AddString("shortdesc", shortDesc);
 		done.AddString("fulldesc", fullDesc);
 	}
+
+	LoadBundles(mainList, &done);
 
 	done.AddBool("success", any);
 	job->target.SendMessage(&done);
@@ -1990,6 +2280,15 @@ public:
 private:
 	BMessenger fTarget;
 	BTextControl* fUrlControl;
+};
+
+// A bundle as the window keeps it: resolved for this architecture, its
+// texts in the UI language.
+struct Bundle {
+	BString title;
+	BString about;
+	BStringList packages;
+	BStringList repos;
 };
 
 class AppMarketWindow : public BWindow {
@@ -2069,6 +2368,11 @@ public:
 		fRemoveRepoMenu = new BMenu(T(kMenuRemoveRepo));
 		repoMenu->AddItem(fRemoveRepoMenu);
 		fMenuBar->AddItem(repoMenu);
+
+		// Filled from bundles.txt on every refresh (see LoadBundles).
+		fBundlesMenu = new BMenu(T(kMenuBundles));
+		fMenuBar->AddItem(fBundlesMenu);
+		_RebuildBundlesMenu();
 
 		LoadCustomRepos(&fCustomRepos);
 		_RebuildRemoveRepoMenu();
@@ -2207,6 +2511,26 @@ public:
 					_StartJob(kJobUpdate, names,
 						TFInt(kPackagesCount, names.CountStrings()));
 				}
+				break;
+			}
+
+			case kMsgBundle:
+				_HandleBundle(message);
+				break;
+
+			case kMsgBundleConfirm:
+			{
+				int32 which = -1, index = -1;
+				message->FindInt32("which", &which);
+				message->FindInt32("index", &index);
+				if (which != 1 || fOperationInProgress || index < 0
+						|| index >= (int32)fBundles.size())
+					break;
+				const Bundle& bundle = fBundles[index];
+				BStringList toInstall, installed;
+				_SplitInstalled(bundle, &toInstall, &installed);
+				if (toInstall.CountStrings() > 0)
+					_StartJob(kJobInstall, toInstall, bundle.title, &bundle.repos);
 				break;
 			}
 
@@ -2406,10 +2730,105 @@ private:
 				IsPackageInstalled(name), shortDesc, fullDesc));
 		}
 
+		fBundles.clear();
+		BMessage bundleMessage;
+		for (int32 i = 0; message->FindMessage("bundle", i, &bundleMessage) == B_OK;
+				i++) {
+			Bundle bundle;
+			bundleMessage.FindString("title", &bundle.title);
+			bundleMessage.FindString("about", &bundle.about);
+			BString value;
+			for (int32 j = 0; bundleMessage.FindString("package", j, &value) == B_OK; j++)
+				bundle.packages.Add(value);
+			for (int32 j = 0; bundleMessage.FindString("repo", j, &value) == B_OK; j++)
+				bundle.repos.Add(value);
+			fBundles.push_back(bundle);
+		}
+		_RebuildBundlesMenu();
+
 		_RebuildRepoFilterMenu();
 		_RebuildVisibleList();
 		_QueueIconFetches();
 		_StartStatusScan(true);
+	}
+
+	void _RebuildBundlesMenu()
+	{
+		fBundlesMenu->RemoveItems(0, fBundlesMenu->CountItems(), true);
+		if (fBundles.empty()) {
+			BMenuItem* placeholder = new BMenuItem(T(kMenuBundlesEmpty), NULL);
+			placeholder->SetEnabled(false);
+			fBundlesMenu->AddItem(placeholder);
+			return;
+		}
+		for (size_t i = 0; i < fBundles.size(); i++) {
+			BString label(fBundles[i].title);
+			label << " (" << fBundles[i].packages.CountStrings() << ")";
+			BMessage* msg = new BMessage(kMsgBundle);
+			msg->AddInt32("index", (int32)i);
+			BMenuItem* item = new BMenuItem(label.String(), msg);
+			fBundlesMenu->AddItem(item);
+			item->SetTarget(this);
+		}
+	}
+
+	bool _IsInstalled(const BString& name) const
+	{
+		PackageItem* item = _FindPackage(name);
+		return item != NULL ? item->Installed() : IsPackageInstalled(name);
+	}
+
+	void _SplitInstalled(const Bundle& bundle, BStringList* toInstall,
+		BStringList* installed) const
+	{
+		for (int32 i = 0; i < bundle.packages.CountStrings(); i++) {
+			const BString& name = bundle.packages.StringAt(i);
+			if (_IsInstalled(name))
+				installed->Add(name);
+			else
+				toInstall->Add(name);
+		}
+	}
+
+	// Shows what the bundle holds and asks before installing what is
+	// missing (asynchronously: the answer comes back as kMsgBundleConfirm).
+	void _HandleBundle(BMessage* message)
+	{
+		int32 index = -1;
+		message->FindInt32("index", &index);
+		if (index < 0 || index >= (int32)fBundles.size())
+			return;
+		const Bundle& bundle = fBundles[index];
+		BStringList toInstall, installed;
+		_SplitInstalled(bundle, &toInstall, &installed);
+
+		BString text(bundle.title);
+		if (bundle.about.Length() > 0)
+			text << "\n" << bundle.about;
+		if (toInstall.CountStrings() > 0) {
+			text << "\n\n" << TFInt(kBundleToInstall, toInstall.CountStrings())
+				<< "\n" << toInstall.Join(", ");
+		}
+		if (installed.CountStrings() > 0) {
+			text << "\n\n" << TFInt(kBundleAlreadyInstalled, installed.CountStrings())
+				<< "\n" << installed.Join(", ");
+		}
+
+		BAlert* alert;
+		if (toInstall.CountStrings() == 0) {
+			text << "\n\n" << T(kBundleAllInstalled);
+			alert = new BAlert(T(kWindowTitle), text.String(), T(kOKButton));
+			alert->Go(NULL);
+			return;
+		}
+		if (fOperationInProgress)
+			return;
+		alert = new BAlert(T(kWindowTitle), text.String(), T(kCancelButton),
+			T(kBundleInstallButton));
+		alert->SetShortcut(0, B_ESCAPE);
+		BMessage* reply = new BMessage(kMsgBundleConfirm);
+		reply->AddInt32("index", index);
+		alert->Go(new BInvoker(reply, this));
 	}
 
 	// Asks StatusThreadFunc for the installed and newest versions of every
@@ -2644,7 +3063,8 @@ private:
 
 	// One pkgman transaction for `names`; `label` names it in the status
 	// line (a package name, or "3 packages").
-	void _StartJob(JobKind kind, const BStringList& names, const BString& label)
+	void _StartJob(JobKind kind, const BStringList& names, const BString& label,
+		const BStringList* addRepos = NULL)
 	{
 		fOperationInProgress = true;
 		PackageItem::sButtonsEnabled = false;
@@ -2673,6 +3093,8 @@ private:
 			job->versions.Add(item != NULL ? item->LatestVersion() : BString());
 			job->repoUrls.Add(item != NULL ? item->RepoUrl() : BString());
 		}
+		if (addRepos != NULL)
+			job->addRepos = *addRepos;
 		thread_id t = spawn_thread(InstallThreadFunc, "appmarket-install",
 			B_NORMAL_PRIORITY, job);
 		if (t >= 0) {
@@ -2806,6 +3228,7 @@ private:
 	BTextControl* fSearchField;
 	BMenuBar* fMenuBar;
 	BMenu* fRemoveRepoMenu;
+	BMenu* fBundlesMenu;
 	BTextView* fDescriptionView;
 	BStringView* fStatus;
 
@@ -2820,6 +3243,9 @@ private:
 	int32 fUpdateCount;
 	// Whose text the description panel shows (see kMsgSelectionChanged).
 	PackageItem* fDescribedItem;
+
+	// The bundles that apply here, as resolved by LoadBundles.
+	std::vector<Bundle> fBundles;
 
 	// Repos the user has added at runtime (see AddRepoWindow), persisted
 	// via SaveCustomRepos/LoadCustomRepos -- kRepos itself never changes.
