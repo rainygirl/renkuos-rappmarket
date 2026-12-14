@@ -229,9 +229,13 @@ static const uint32 kMsgUpdateAll = 'RUpA';
 static const uint32 kMsgCheckUpdates = 'RChk';
 static const uint32 kMsgBundle = 'RBnd';
 static const uint32 kMsgBundleConfirm = 'RBnC';
+static const uint32 kMsgRevert = 'RRvt';
+static const uint32 kMsgRevertConfirm = 'RRvC';
 
 // What a pkgman job does (InstallJob::kind, PackageItem's busy state).
-enum JobKind { kJobInstall, kJobUninstall, kJobUpdate };
+// kJobRevert installs an older package file the system kept (see
+// FindOlderPackages).
+enum JobKind { kJobInstall, kJobUninstall, kJobUpdate, kJobRevert };
 
 // The Show: filter.
 enum ShowMode { kShowAllPackages, kShowInstalledPackages, kShowUpdatablePackages };
@@ -396,6 +400,7 @@ public:
 		fRepoUrl(repoUrl),
 		fShortDesc(shortDesc),
 		fFullDesc(fullDesc),
+		fRevertHome(false),
 		fInstalled(installed),
 		fIcon(NULL),
 		fBusy(false),
@@ -429,6 +434,22 @@ public:
 		fLatestVersion = latest;
 	}
 	bool HasUpdate() const { return fInstalled && fLatestVersion.Length() > 0; }
+
+	// An older version the system kept (see FindOlderPackages): its file,
+	// its version, the version installed now, and whether the package is
+	// the user's. Empty path: nothing to revert to.
+	const BString& RevertPath() const { return fRevertPath; }
+	const BString& RevertVersion() const { return fRevertVersion; }
+	const BString& RevertFrom() const { return fRevertFrom; }
+	bool RevertHome() const { return fRevertHome; }
+	void SetRevert(const BString& path, const BString& version, const BString& from,
+		bool home)
+	{
+		fRevertPath = path;
+		fRevertVersion = version;
+		fRevertFrom = from;
+		fRevertHome = home;
+	}
 
 	// Owns whatever bitmap it's handed (deletes the previous one first).
 	BBitmap* Icon() const { return fIcon; }
@@ -681,9 +702,13 @@ public:
 		// of its usual label), or for every row at once while some other
 		// row's job is running -- pkgman isn't safe to invoke twice
 		// concurrently against the same package database.
-		BString buttonLabel = fBusy && fBusyKind != kJobUpdate
-			? BString(T(fBusyKind == kJobInstall ? kInstallingShort : kRemovingShort))
-			: (fInstalled ? uninstallLabel : installLabel);
+		BString buttonLabel = fInstalled ? uninstallLabel : installLabel;
+		if (fBusy && fBusyKind == kJobInstall)
+			buttonLabel = T(kInstallingShort);
+		else if (fBusy && fBusyKind == kJobUninstall)
+			buttonLabel = T(kRemovingShort);
+		else if (fBusy && fBusyKind == kJobRevert)
+			buttonLabel = T(kRevertingShort);
 
 		bool clickable = sButtonsEnabled && !fBusy;
 		if (hasUpdate) {
@@ -752,6 +777,10 @@ private:
 	BString fFullDesc;
 	BString fInstalledVersion;
 	BString fLatestVersion;
+	BString fRevertPath;
+	BString fRevertVersion;
+	BString fRevertFrom;
+	bool fRevertHome;
 	bool fInstalled;
 	BBitmap* fIcon;
 	bool fBusy;
@@ -854,6 +883,12 @@ struct InstallJob {
 	BStringList repoUrls;
 	// Repositories to register first (a bundle's @webpositive packages).
 	BStringList addRepos;
+	// kJobRevert: the older package file to install (versions holds its
+	// version), and whether the package is the user's (pkgman -H).
+	BString revertPath;
+	bool home;
+
+	InstallJob() : kind(kJobInstall), home(false) {}
 };
 
 // Repos the user has added beyond the built-in kRepos table (see
@@ -1079,12 +1114,14 @@ LoadRepoPackageTexts(PackageTextMap* texts)
 typedef std::map<BString, BPackageVersion> VersionMap;
 
 static bool
-CollectInstalledVersions(VersionMap* installed)
+CollectInstalledVersions(VersionMap* installed, bool home = false)
 {
 	BPackageRoster roster;
 	BPackageInfoSet infos;
-	if (roster.GetActivePackages(
-			BPackageKit::B_PACKAGE_INSTALLATION_LOCATION_SYSTEM, infos) != B_OK)
+	if (roster.GetActivePackages(home
+				? BPackageKit::B_PACKAGE_INSTALLATION_LOCATION_HOME
+				: BPackageKit::B_PACKAGE_INSTALLATION_LOCATION_SYSTEM,
+			infos) != B_OK)
 		return false;
 	BPackageInfoSet::Iterator it = infos.GetIterator();
 	while (it.HasNext()) {
@@ -1375,6 +1412,100 @@ IsSignedPackageFile(const BString& repoURL, const BString& fileName,
 }
 
 
+// --- older versions -------------------------------------------------------
+//
+// Every transaction leaves the package files it deactivated in a new
+// <packages>/administrative/state_<date> folder (for the system:
+// /boot/system/packages, for the user: ~/config/packages). For an installed
+// package, the newest of those files with a lower version than the
+// installed one is what Revert installs again. Name and version come from
+// each file's package info, not its file name; what a file holds is kept
+// for the session (state folders do not change).
+
+struct OlderPackage {
+	BString path;
+	BPackageVersion version;
+};
+typedef std::map<BString, OlderPackage> OlderPackageMap;
+
+struct PackageFileInfo {
+	bool valid;
+	BString name;
+	BPackageVersion version;
+};
+
+static BLocker sPackageFileInfoLock("rappmarket package file infos");
+static std::map<BString, PackageFileInfo> sPackageFileInfos;
+
+
+static PackageFileInfo
+ReadPackageFileInfo(const BString& path)
+{
+	{
+		BAutolock lock(sPackageFileInfoLock);
+		std::map<BString, PackageFileInfo>::const_iterator found
+			= sPackageFileInfos.find(path);
+		if (found != sPackageFileInfos.end())
+			return found->second;
+	}
+	PackageFileInfo fileInfo;
+	BPackageInfo info;
+	fileInfo.valid = info.ReadFromPackageFile(path.String()) == B_OK
+		&& info.InitCheck() == B_OK;
+	if (fileInfo.valid) {
+		fileInfo.name = info.Name();
+		fileInfo.version = info.Version();
+	}
+	BAutolock lock(sPackageFileInfoLock);
+	sPackageFileInfos[path] = fileInfo;
+	return fileInfo;
+}
+
+
+static void
+FindOlderPackages(directory_which packagesDirectory, const VersionMap& installed,
+	OlderPackageMap* older)
+{
+	BPath adminPath;
+	if (find_directory(packagesDirectory, &adminPath) != B_OK
+			|| adminPath.Append("administrative") != B_OK)
+		return;
+	BDirectory admin(adminPath.Path());
+	if (admin.InitCheck() != B_OK)
+		return;
+	BEntry stateEntry;
+	while (admin.GetNextEntry(&stateEntry) == B_OK) {
+		char stateName[B_FILE_NAME_LENGTH];
+		if (stateEntry.GetName(stateName) != B_OK
+				|| strncmp(stateName, "state_", 6) != 0 || !stateEntry.IsDirectory())
+			continue;
+		BDirectory state(&stateEntry);
+		BEntry fileEntry;
+		while (state.GetNextEntry(&fileEntry) == B_OK) {
+			BPath filePath;
+			if (fileEntry.GetPath(&filePath) != B_OK || !fileEntry.IsFile())
+				continue;
+			BString path(filePath.Path());
+			if (path.Length() < 5 || path.FindLast(".hpkg") != path.Length() - 5)
+				continue;
+			PackageFileInfo info = ReadPackageFileInfo(path);
+			if (!info.valid)
+				continue;
+			VersionMap::const_iterator have = installed.find(info.name);
+			if (have == installed.end() || info.version.Compare(have->second) >= 0)
+				continue;
+			OlderPackageMap::iterator best = older->find(info.name);
+			if (best != older->end() && best->second.version.Compare(info.version) >= 0)
+				continue;
+			OlderPackage candidate;
+			candidate.path = path;
+			candidate.version = info.version;
+			(*older)[info.name] = candidate;
+		}
+	}
+}
+
+
 struct StatusJob {
 	BMessenger target;
 	bool refresh;
@@ -1403,6 +1534,29 @@ StatusThreadFunc(void* data)
 	bool rosterOK = CollectInstalledVersions(&installed);
 	if (!ForEachRepositoryPackage(CollectLatestVersion, &latest))
 		LoadLatestFromVersionsJson(&latest);
+
+	// Older versions to revert to: of system packages, and of user packages
+	// that are not installed for the system too.
+	VersionMap homeInstalled;
+	CollectInstalledVersions(&homeInstalled, true);
+	OlderPackageMap olderSystem, olderHome;
+	FindOlderPackages(B_SYSTEM_PACKAGES_DIRECTORY, installed, &olderSystem);
+	FindOlderPackages(B_USER_PACKAGES_DIRECTORY, homeInstalled, &olderHome);
+	for (int32 i = 0; i < job->names.CountStrings(); i++) {
+		const BString& name = job->names.StringAt(i);
+		bool home = installed.find(name) == installed.end();
+		const VersionMap& versions = home ? homeInstalled : installed;
+		const OlderPackageMap& older = home ? olderHome : olderSystem;
+		OlderPackageMap::const_iterator found = older.find(name);
+		VersionMap::const_iterator have = versions.find(name);
+		if (found == older.end() || have == versions.end())
+			continue;
+		done.AddString("rname", name);
+		done.AddString("rfrom", have->second.ToString());
+		done.AddString("rversion", found->second.version.ToString());
+		done.AddString("rpath", found->second.path);
+		done.AddBool("rhome", home);
+	}
 
 	done.AddBool("refreshed", job->refresh);
 	done.AddBool("roster", rosterOK);
@@ -1893,6 +2047,128 @@ FindNotUpdated(const InstallJob* job, BStringList* names, BStringList* versions,
 }
 
 
+// --- the plan ---------------------------------------------------------------
+//
+// Before pkgman changes anything for real, the same request runs once
+// without -y, answering "n": pkgman prints what it would change and stops
+// (see safeops::ParsePkgmanPlan for the format). A plan that would remove a
+// package nobody asked to remove, downgrade one, or touch the system
+// package itself (haiku, haiku_loader, haiku_x86) is refused -- an update
+// once deactivated 80 packages, `haiku` among them, and the machine did not
+// start again.
+
+// " -R" (--no-refresh) for pkgman install when it has it: the repository
+// index it then uses is the one VerifySignedRepos checked, not one it
+// downloads itself after the check. Older pkgman lacks it.
+static const char*
+NoRefreshOption()
+{
+	static int sHasOption = -1;
+	if (sHasOption < 0) {
+		BString help = RunCaptured("pkgman install --help < /dev/null 2>&1");
+		sHasOption = help.FindFirst("--no-refresh") >= 0 ? 1 : 0;
+	}
+	return sHasOption == 1 ? " -R" : "";
+}
+
+
+static int
+ComparePackageVersions(const std::string& a, const std::string& b)
+{
+	return BPackageVersion(BString(a.c_str())).Compare(
+		BPackageVersion(BString(b.c_str())));
+}
+
+
+// Runs `pkgman <arguments>` -- the job's own request, without -y -- and
+// checks what it would change. False, with *refusal saying why, when the
+// plan is refused or there is none.
+static bool
+CheckPlannedChanges(const BString& arguments, const BStringList& requested,
+	bool uninstalling, const BMessenger& target, BString* refusal)
+{
+	SendLog(target, T(kPlanChecking));
+	BString cmd("echo n | pkgman ");
+	cmd << arguments << " 2>&1";
+	BString logLine("$ ");
+	logLine << cmd;
+	SendLog(target, logLine);
+	std::string output = safeops::Run(cmd.String());
+
+	safeops::Plan plan;
+	safeops::ParsePkgmanPlan(output, &plan);
+	if (!plan.found) {
+		if (plan.nothingToDo) {
+			SendLog(target, "Nothing to do.");
+			return true;
+		}
+		// No plan (pkgman found no match, or problems): the end of what it
+		// said.
+		std::vector<std::string> lines;
+		safeops::SplitLines(output, &lines);
+		BString tail;
+		int32 shown = 0;
+		for (size_t i = lines.size(); i > 0 && shown < 12; i--) {
+			std::string line = safeops::Trim(lines[i - 1]);
+			if (line.empty() || line.substr(0, 9) == "Continue?")
+				continue;
+			if (shown > 0)
+				tail.Prepend("\n");
+			tail.Prepend(line.c_str());
+			shown++;
+		}
+		*refusal = TF(kGuardNoPlan, tail.String());
+		return false;
+	}
+
+	for (size_t i = 0; i < plan.changes.size(); i++) {
+		BString line("  ");
+		line << plan.changes[i].line.c_str();
+		SendLog(target, line);
+	}
+
+	std::vector<std::string> names;
+	for (int32 i = 0; i < requested.CountStrings(); i++)
+		names.push_back(requested.StringAt(i).String());
+	std::vector<std::string> offending;
+	safeops::FindUnsafeChanges(plan, names, uninstalling, ComparePackageVersions,
+		&offending);
+	if (offending.empty())
+		return true;
+
+	static const size_t kMaxListed = 25;
+	BString list;
+	for (size_t i = 0; i < offending.size() && i < kMaxListed; i++) {
+		if (i > 0)
+			list << "\n";
+		list << offending[i].c_str();
+	}
+	if (offending.size() > kMaxListed)
+		list << "\n(+" << (int32)(offending.size() - kMaxListed) << ")";
+	*refusal = TF(kGuardRefused, list.String());
+	return false;
+}
+
+
+// Checks the signed repositories before a job installs anything (see
+// VerifySignedRepos). False, with *refusal, when they do not verify.
+static bool
+VerifyBeforeJob(const BMessenger& target, SignatureState* signature,
+	BString* refusal)
+{
+	SendLog(target, T(kSigChecking));
+	BString failedRepo, reason;
+	*signature = VerifySignedRepos(true, &failedRepo, &reason);
+	if (*signature == kSignatureFailed) {
+		*refusal = TF2(kSigFailedAlert, failedRepo.String(), reason.String());
+		return false;
+	}
+	if (*signature == kSignatureVerified)
+		SendLog(target, T(kSigVerified));
+	return true;
+}
+
+
 // `pkgman update` leaves a package alone when the repository's newer one
 // has another vendor (libsolv does not change vendors on an update; older
 // builds of some of these packages say "Haiku Project", newer ones
@@ -1917,7 +2193,8 @@ UpdateFromFiles(const InstallJob* job, int* exitStatus, BString* refusal)
 	if (tmpDir.Length() == 0)
 		return;
 
-	BString installCmd("pkgman install -y");
+	BString fileArgs;
+	BStringList fileNames;
 	int32 files = 0;
 	for (int32 i = 0; i < names.CountStrings() && refusal->Length() == 0; i++) {
 		const BString& repoUrl = repoUrls.StringAt(i);
@@ -1944,15 +2221,20 @@ UpdateFromFiles(const InstallJob* job, int* exitStatus, BString* refusal)
 					*refusal << ":\n" << TF(kSigReasonFile, file.String());
 					break;
 				}
-				installCmd << " " << ShellQuote(path);
+				fileArgs << " " << ShellQuote(path);
+				fileNames.Add(names.StringAt(i));
 				files++;
 				break;
 			}
 		}
 	}
 
-	if (files > 0 && refusal->Length() == 0) {
-		installCmd << " < /dev/null 2>&1";
+	BString planArgs("install");
+	planArgs << NoRefreshOption() << fileArgs;
+	if (files > 0 && refusal->Length() == 0
+			&& CheckPlannedChanges(planArgs, fileNames, false, job->target, refusal)) {
+		BString installCmd("pkgman install -y");
+		installCmd << NoRefreshOption() << fileArgs << " < /dev/null 2>&1";
 		BString line("$ ");
 		line << installCmd;
 		SendLog(job->target, line);
@@ -1984,7 +2266,6 @@ InstallThreadFunc(void* data)
 		addedSystemRepo = IsRepoKnown(kSystemRepoURL);
 	}
 
-	static const char* kVerbs[] = { "install", "uninstall", "update" };
 	for (int32 i = 0; i < job->addRepos.CountStrings(); i++) {
 		const BString& url = job->addRepos.StringAt(i);
 		if (IsRepoKnown(url.String()))
@@ -1995,38 +2276,86 @@ InstallThreadFunc(void* data)
 		RunCaptured(addCmd.String());
 	}
 
-	// Whatever pkgman installs may come from pkgman.rainygirl.com: its
-	// signature first (an uninstall downloads nothing).
+	// The request: pkgman <verb><options><operands>.
+	const char* verb = job->kind == kJobUninstall ? "uninstall"
+		: (job->kind == kJobUpdate ? "update" : "install");
+	BString options;
+	if (job->home)
+		options << " -H";
+	// install and revert use the index checked below (an update always
+	// refreshes; see further down).
+	if (job->kind == kJobInstall || job->kind == kJobRevert)
+		options << NoRefreshOption();
+
 	BString refusal;
-	SignatureState signature = kSignatureNone;
-	if (job->kind != kJobUninstall) {
-		SendLog(job->target, T(kSigChecking));
-		BString failedRepo, reason;
-		signature = VerifySignedRepos(true, &failedRepo, &reason);
-		if (signature == kSignatureFailed)
-			refusal = TF2(kSigFailedAlert, failedRepo.String(), reason.String());
-		else if (signature == kSignatureVerified)
-			SendLog(job->target, T(kSigVerified));
+	bool stopped = false;
+	BString operands;
+	BString revertDir;
+	if (job->kind == kJobRevert) {
+		// A copy: the state folder keeps its file as the system left it.
+		revertDir = RunCaptured("mktemp -d");
+		revertDir.Trim();
+		BString copy(revertDir);
+		copy << "/" << BPath(job->revertPath.String()).Leaf();
+		BString cp("cp ");
+		cp << ShellQuote(job->revertPath) << " " << ShellQuote(copy) << " 2>/dev/null";
+		if (revertDir.Length() == 0 || system(cp.String()) != 0) {
+			SendLog(job->target, BString("cp: ") << job->revertPath);
+			stopped = true;
+		}
+		operands << " " << ShellQuote(copy);
+	} else {
+		// Package names come only from packages.txt, a trusted source we
+		// just fetched ourselves -- but quoted anyway.
+		for (int32 i = 0; i < job->names.CountStrings(); i++)
+			operands << " " << ShellQuote(job->names.StringAt(i));
 	}
 
-	BString output;
-	if (refusal.Length() == 0) {
-		BString cmd("pkgman ");
-		cmd << kVerbs[job->kind] << " -y";
-		// Package names come only from packages.txt, a trusted source we just
-		// fetched ourselves -- but quote defensively anyway.
-		for (int32 i = 0; i < job->names.CountStrings(); i++)
-			cmd << " " << ShellQuote(job->names.StringAt(i));
-		cmd << " < /dev/null 2>&1";
+	// Whatever pkgman installs may come from pkgman.rainygirl.com: its
+	// signature first (an uninstall downloads nothing). `pkgman update` has
+	// no --no-refresh and refreshes on every run, the plan check's included,
+	// so for an update the signature is checked after that run, right
+	// before the real one, and again after it.
+	SignatureState signature = kSignatureNone;
+	if (!stopped && (job->kind == kJobInstall || job->kind == kJobRevert))
+		stopped = !VerifyBeforeJob(job->target, &signature, &refusal);
 
+	if (!stopped) {
+		BString planArgs(verb);
+		planArgs << options << operands;
+		stopped = !CheckPlannedChanges(planArgs, job->names,
+			job->kind == kJobUninstall, job->target, &refusal);
+	}
+
+	if (!stopped && job->kind == kJobUpdate)
+		stopped = !VerifyBeforeJob(job->target, &signature, &refusal);
+
+	BString output;
+	if (!stopped) {
+		BString cmd("pkgman ");
+		cmd << verb << " -y" << options << operands << " < /dev/null 2>&1";
 		BString logLine("$ ");
 		logLine << cmd;
 		SendLog(job->target, logLine);
 
 		int exitStatus;
 		output = RunCapturedStreaming(cmd.String(), job->target, &exitStatus);
-		if (job->kind == kJobUpdate)
-			UpdateFromFiles(job, &exitStatus, &refusal);
+
+		if (job->kind == kJobUpdate) {
+			BString failedRepo, reason;
+			if (VerifySignedRepos(false, &failedRepo, &reason) == kSignatureFailed) {
+				signature = kSignatureFailed;
+				refusal = failedRepo;
+				refusal << ":\n" << T(kSigChangedDuringUpdate);
+			} else
+				UpdateFromFiles(job, &exitStatus, &refusal);
+		}
+	}
+
+	if (revertDir.Length() > 0) {
+		BString rmCmd("rm -rf ");
+		rmCmd << ShellQuote(revertDir);
+		system(rmCmd.String());
 	}
 
 	if (addedSystemRepo) {
@@ -2043,14 +2372,23 @@ InstallThreadFunc(void* data)
 	}
 
 	// An update leaves the package installed either way: it went through
-	// when every package is at its new version.
-	bool success = refusal.Length() == 0;
-	if (!success) {
+	// when every package is at its new version; a revert, when the package
+	// is at the older one.
+	bool success = !stopped && refusal.Length() == 0;
+	if (refusal.Length() > 0)
 		SendLog(job->target, refusal);
+	if (!success) {
+		// Stopped before pkgman changed anything, or refused.
 	} else if (job->kind == kJobUpdate) {
 		BStringList names, versions, repoUrls;
 		FindNotUpdated(job, &names, &versions, &repoUrls);
 		success = names.CountStrings() == 0;
+	} else if (job->kind == kJobRevert) {
+		VersionMap installed;
+		CollectInstalledVersions(&installed, job->home);
+		VersionMap::const_iterator have = installed.find(job->names.StringAt(0));
+		success = have != installed.end() && have->second.Compare(
+			BPackageVersion(job->versions.StringAt(0))) == 0;
 	} else {
 		for (int32 i = 0; i < job->names.CountStrings(); i++) {
 			if (IsPackageInstalled(job->names.StringAt(i)) != (job->kind == kJobInstall))
@@ -2623,6 +2961,11 @@ public:
 			new BMessage(kMsgUpdateAll));
 		fUpdateAllButton->SetEnabled(false);
 
+		// Installs the older version of the selected package that the
+		// system kept, when there is one (see FindOlderPackages).
+		fRevertButton = new BButton("revert", T(kRevertButton), new BMessage(kMsgRevert));
+		fRevertButton->SetEnabled(false);
+
 		// The name-only BView/BListView constructors leave the view with no
 		// frame at all -- they're meant to be driven entirely by a BLayout,
 		// not mixed with manual MoveTo/ResizeTo (which is what silently
@@ -2647,6 +2990,7 @@ public:
 					.Add(fStatus)
 					.AddGlue()
 					.Add(fSignatureView)
+					.Add(fRevertButton)
 					.Add(fUpdateAllButton)
 				.End()
 			.End();
@@ -2695,10 +3039,15 @@ public:
 								<< TF(kAvailableVersion, item->LatestVersion().String());
 						}
 					}
+					if (item->RevertPath().Length() > 0) {
+						text << "\n"
+							<< TF(kPreviousVersion, item->RevertVersion().String());
+					}
 					fDescriptionView->SetText(text.String());
 				} else {
 					fDescriptionView->SetText("");
 				}
+				_UpdateRevertButton();
 				break;
 			}
 
@@ -2744,6 +3093,45 @@ public:
 			case kMsgBundle:
 				_HandleBundle(message);
 				break;
+
+			case kMsgRevert:
+			{
+				// Asks first (asynchronously: kMsgRevertConfirm).
+				PackageItem* item
+					= (PackageItem*)fListView->ItemAt(fListView->CurrentSelection());
+				if (item == NULL || item->RevertPath().Length() == 0
+						|| fOperationInProgress)
+					break;
+				BString question = TF3(kRevertQuestion, item->PackageName().String(),
+					item->RevertFrom().String(), item->RevertVersion().String());
+				BAlert* alert = new BAlert(T(kWindowTitle), question.String(),
+					T(kCancelButton), T(kRevertButton), NULL, B_WIDTH_AS_USUAL,
+					B_WARNING_ALERT);
+				alert->SetShortcut(0, B_ESCAPE);
+				BMessage* reply = new BMessage(kMsgRevertConfirm);
+				reply->AddString("name", item->PackageName());
+				reply->AddString("path", item->RevertPath());
+				alert->Go(new BInvoker(reply, this));
+				break;
+			}
+
+			case kMsgRevertConfirm:
+			{
+				int32 which = -1;
+				BString name, path;
+				message->FindInt32("which", &which);
+				message->FindString("name", &name);
+				message->FindString("path", &path);
+				PackageItem* item = _FindPackage(name);
+				// The same file still on offer (a status scan may have run).
+				if (which != 1 || fOperationInProgress || item == NULL
+						|| item->RevertPath() != path)
+					break;
+				BStringList names;
+				names.Add(name);
+				_StartJob(kJobRevert, names, name);
+				break;
+			}
 
 			case kMsgBundleConfirm:
 			{
@@ -3129,9 +3517,25 @@ private:
 		for (int32 i = 0; message->FindString("name", i, &name) == B_OK; i++)
 			reported[name] = i;
 
+		std::map<BString, int32> reverts;
+		for (int32 i = 0; message->FindString("rname", i, &name) == B_OK; i++)
+			reverts[name] = i;
+
 		fUpdateCount = 0;
 		for (int32 i = 0; i < fAllPackages.CountItems(); i++) {
 			PackageItem* item = fAllPackages.ItemAt(i);
+			std::map<BString, int32>::const_iterator revert
+				= reverts.find(item->PackageName());
+			if (revert != reverts.end()) {
+				BString path, version, from;
+				bool home = false;
+				message->FindString("rpath", revert->second, &path);
+				message->FindString("rversion", revert->second, &version);
+				message->FindString("rfrom", revert->second, &from);
+				message->FindBool("rhome", revert->second, &home);
+				item->SetRevert(path, version, from, home);
+			} else
+				item->SetRevert(BString(), BString(), BString(), false);
 			std::map<BString, int32>::const_iterator found
 				= reported.find(item->PackageName());
 			if (found != reported.end()) {
@@ -3155,8 +3559,10 @@ private:
 
 		if (refreshed)
 			_EndOperation();
-		else
+		else {
 			fUpdateAllButton->SetEnabled(fUpdateCount > 0 && !fOperationInProgress);
+			_UpdateRevertButton();
+		}
 		// After a job the status line keeps saying how it went.
 		BString status(fStatus->Text());
 		_RebuildVisibleList();
@@ -3177,6 +3583,19 @@ private:
 		PackageItem::sButtonsEnabled = true;
 		fUpdateAllButton->SetEnabled(fUpdateCount > 0);
 		fListView->Invalidate();
+		_UpdateRevertButton();
+	}
+
+	// "Revert to <version>" for the selected package, when the system kept
+	// an older one.
+	void _UpdateRevertButton()
+	{
+		PackageItem* item
+			= (PackageItem*)fListView->ItemAt(fListView->CurrentSelection());
+		bool available = item != NULL && item->RevertPath().Length() > 0;
+		fRevertButton->SetLabel(available
+			? TF(kRevert, item->RevertVersion().String()).String() : T(kRevertButton));
+		fRevertButton->SetEnabled(available && !fOperationInProgress);
 	}
 
 	// Repopulates the filter dropdown from whichever repos actually showed
@@ -3325,6 +3744,7 @@ private:
 		fOperationInProgress = true;
 		PackageItem::sButtonsEnabled = false;
 		fUpdateAllButton->SetEnabled(false);
+		fRevertButton->SetEnabled(false);
 		for (int32 i = 0; i < names.CountStrings(); i++) {
 			PackageItem* item = _FindPackage(names.StringAt(i));
 			if (item != NULL)
@@ -3334,7 +3754,8 @@ private:
 
 		fJobLabel = label;
 		StringKey key = kind == kJobInstall ? kInstalling
-			: (kind == kJobUninstall ? kRemoving : kUpdating);
+			: (kind == kJobUninstall ? kRemoving
+				: (kind == kJobUpdate ? kUpdating : kReverting));
 		fStatus->SetText(TF(key, label.String()).String());
 		// Commandeered as this run's live log (see kMsgInstallLog) until
 		// the user selects something else.
@@ -3346,7 +3767,12 @@ private:
 		job->names = names;
 		for (int32 i = 0; i < names.CountStrings(); i++) {
 			PackageItem* item = _FindPackage(names.StringAt(i));
-			job->versions.Add(item != NULL ? item->LatestVersion() : BString());
+			if (kind == kJobRevert && item != NULL) {
+				job->versions.Add(item->RevertVersion());
+				job->revertPath = item->RevertPath();
+				job->home = item->RevertHome();
+			} else
+				job->versions.Add(item != NULL ? item->LatestVersion() : BString());
 			job->repoUrls.Add(item != NULL ? item->RepoUrl() : BString());
 		}
 		if (addRepos != NULL)
@@ -3381,14 +3807,15 @@ private:
 			PackageItem* item = _FindPackage(name);
 			if (item == NULL)
 				continue;
-			if (success && kind != kJobUpdate)
+			if (success && (kind == kJobInstall || kind == kJobUninstall))
 				item->SetInstalled(kind == kJobInstall);
 			item->SetBusy(false, (JobKind)kind);
 		}
 		_EndOperation();
 
 		StringKey key = !success ? kFailed : (kind == kJobInstall ? kInstalledDone
-			: (kind == kJobUninstall ? kRemovedDone : kUpdatedDone));
+			: (kind == kJobUninstall ? kRemovedDone
+				: (kind == kJobUpdate ? kUpdatedDone : kRevertedDone)));
 		BString refusal;
 		message->FindString("refusal", &refusal);
 		if (refusal.Length() > 0)
@@ -3501,6 +3928,7 @@ private:
 	BPopUpMenu* fShowMenu;
 	BMenuField* fShowField;
 	BButton* fUpdateAllButton;
+	BButton* fRevertButton;
 	BTextControl* fSearchField;
 	BMenuBar* fMenuBar;
 	BMenu* fRemoveRepoMenu;

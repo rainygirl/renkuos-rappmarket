@@ -80,6 +80,17 @@ enum StringKey {
 	kSigReasonIndex,
 	kSigReasonFile,        // "The downloaded %s does not match..." -- file name
 	kStopped,              // "%s: not changed." -- a job that was refused
+	kSigChangedDuringUpdate, // the index pkgman update fetched is not the signed one
+	kPlanChecking,         // install log, before a job
+	kGuardRefused,         // "...these changes...:\n\n%s\n\nNothing..." -- pkgman's lines
+	kGuardNoPlan,          // "pkgman could not work out the changes...%s" -- its output
+	kRevert,               // "Revert to %s" -- button, with the older version
+	kRevertButton,         // "Revert" -- the confirmation's button, the idle button
+	kReverting,            // "Reverting %s..."
+	kRevertingShort,       // per-row button label while that row's revert runs
+	kRevertedDone,         // "%s: reverted to the previous version."
+	kRevertQuestion,       // "Revert %s from version %s to %s?..." -- name, now, older
+	kPreviousVersion,      // "Previous version kept by the system: %s"
 	kStringCount
 };
 
@@ -154,6 +165,17 @@ static const char* kTable[kStringCount][6] = {
 	/* kSigReasonIndex      */ {"The package index pkgman would use is not the signed one, even after a refresh.", "pkgman이 사용할 패키지 색인이 새로 고친 뒤에도 서명된 것과 다릅니다.", "pkgman が使うパッケージインデックスが、更新後も署名されたものと一致しません。", "L'indice dei pacchetti che pkgman userebbe non è quello firmato, nemmeno dopo un aggiornamento.", "L'index des paquets que pkgman utiliserait n'est pas celui qui est signé, même après une actualisation.", "El índice de paquetes que usaría pkgman no es el firmado, ni siquiera tras actualizar."},
 	/* kSigReasonFile       */ {"The downloaded %s does not match the signed package list.", "내려받은 %s이(가) 서명된 패키지 목록과 일치하지 않습니다.", "ダウンロードした %s が署名付きパッケージ一覧と一致しません。", "Il file scaricato %s non corrisponde all'elenco firmato dei pacchetti.", "Le fichier téléchargé %s ne correspond pas à la liste de paquets signée.", "El archivo descargado %s no coincide con la lista de paquetes firmada."},
 	/* kStopped             */ {"%s: not changed.", "%s: 변경하지 않음.", "%s: 変更していません。", "%s: nessuna modifica.", "%s : aucun changement.", "%s: sin cambios."},
+	/* kSigChangedDuringUpdate */ {"The package index changed while pkgman was updating and is no longer the signed one. Check the installed packages with verify-repo.sh (see the README).", "pkgman이 업데이트하는 동안 패키지 색인이 바뀌었고, 바뀐 색인은 서명된 것이 아닙니다. 설치된 패키지를 verify-repo.sh(README 참고)로 확인하세요.", "pkgman の更新中にパッケージインデックスが変わり、署名されたものではなくなりました。インストール済みのパッケージを verify-repo.sh (README 参照) で確認してください。", "L'indice dei pacchetti è cambiato mentre pkgman aggiornava e non è più quello firmato. Controlla i pacchetti installati con verify-repo.sh (vedi il README).", "L'index des paquets a changé pendant la mise à jour par pkgman et n'est plus celui qui est signé. Vérifiez les paquets installés avec verify-repo.sh (voir le README).", "El índice de paquetes cambió mientras pkgman actualizaba y ya no es el firmado. Compruebe los paquetes instalados con verify-repo.sh (vea el README)."},
+	/* kPlanChecking        */ {"Checking what pkgman would change...", "pkgman이 바꿀 내용을 확인하는 중...", "pkgman が行う変更を確認中...", "Verifica delle modifiche che pkgman farebbe...", "Vérification des changements que pkgman ferait...", "Comprobando qué cambiaría pkgman..."},
+	/* kGuardRefused        */ {"R AppMarket stopped this change. Besides what you asked for, pkgman would also make these changes, which can leave the system unable to start:\n\n%s\n\nNothing was changed.", "R AppMarket이 이 변경을 중단했습니다. 요청한 것 외에도 pkgman이 다음 변경을 하게 되며, 이는 시스템이 시작되지 않게 만들 수 있습니다:\n\n%s\n\n아무것도 변경하지 않았습니다.", "R AppMarket はこの変更を中止しました。要求したもの以外に pkgman が次の変更も行うため、システムが起動しなくなるおそれがあります:\n\n%s\n\n何も変更していません。", "R AppMarket ha fermato questa modifica. Oltre a ciò che hai chiesto, pkgman farebbe anche queste modifiche, che possono impedire l'avvio del sistema:\n\n%s\n\nNon è stato modificato nulla.", "R AppMarket a arrêté ce changement. En plus de ce que vous avez demandé, pkgman ferait aussi ces changements, qui peuvent empêcher le système de démarrer :\n\n%s\n\nRien n'a été modifié.", "R AppMarket detuvo este cambio. Además de lo que pidió, pkgman también haría estos cambios, que pueden impedir que el sistema arranque:\n\n%s\n\nNo se ha cambiado nada."},
+	/* kGuardNoPlan         */ {"pkgman could not work out the changes, so nothing was changed:\n\n%s", "pkgman이 변경 내용을 계산하지 못해 아무것도 변경하지 않았습니다:\n\n%s", "pkgman が変更内容を決められなかったため、何も変更していません:\n\n%s", "pkgman non è riuscito a calcolare le modifiche, quindi non è stato modificato nulla:\n\n%s", "pkgman n'a pas pu déterminer les changements, rien n'a donc été modifié :\n\n%s", "pkgman no pudo determinar los cambios, así que no se ha cambiado nada:\n\n%s"},
+	/* kRevert              */ {"Revert to %s", "%s(으)로 되돌리기", "%s に戻す", "Ripristina %s", "Revenir à %s", "Volver a %s"},
+	/* kRevertButton        */ {"Revert", "되돌리기", "元に戻す", "Ripristina", "Revenir", "Volver"},
+	/* kReverting           */ {"Reverting %s...", "%s 되돌리는 중...", "%sを元に戻しています...", "Ripristino di %s...", "Retour à la version précédente de %s...", "Volviendo a la versión anterior de %s..."},
+	/* kRevertingShort      */ {"Reverting...", "되돌리는 중...", "戻しています...", "Ripristino...", "Retour...", "Volviendo..."},
+	/* kRevertedDone        */ {"%s: reverted to the previous version.", "%s: 이전 버전으로 되돌렸습니다.", "%s: 以前のバージョンに戻しました。", "%s: ripristinata la versione precedente.", "%s : version précédente rétablie.", "%s: se ha vuelto a la versión anterior."},
+	/* kRevertQuestion      */ {"Revert %s from version %s to %s?\n\nThe system kept this older package when it was replaced; it is installed again in place of the current one.", "%s을(를) 버전 %s에서 %s(으)로 되돌릴까요?\n\n교체될 때 시스템이 보관해 둔 이전 패키지를 현재 패키지 대신 다시 설치합니다.", "%s をバージョン %s から %s に戻しますか?\n\n置き換えられたときにシステムが保管していた以前のパッケージを、現在のものの代わりに再びインストールします。", "Ripristinare %s dalla versione %s alla %s?\n\nIl sistema ha conservato questo pacchetto precedente quando è stato sostituito; viene reinstallato al posto di quello attuale.", "Ramener %s de la version %s à la %s ?\n\nLe système a conservé ce paquet plus ancien lorsqu'il a été remplacé ; il est réinstallé à la place de l'actuel.", "¿Volver %s de la versión %s a la %s?\n\nEl sistema conservó este paquete anterior cuando fue sustituido; se instala de nuevo en lugar del actual."},
+	/* kPreviousVersion     */ {"Previous version kept by the system: %s", "시스템이 보관한 이전 버전: %s", "システムが保管している以前のバージョン: %s", "Versione precedente conservata dal sistema: %s", "Version précédente conservée par le système : %s", "Versión anterior conservada por el sistema: %s"},
 };
 
 static const char* kLanguageCodes[6] = {"en", "ko", "ja", "it", "fr", "es"};
@@ -218,6 +240,14 @@ TF2(StringKey key, const char* arg1, const char* arg2)
 	BString result(T(key));
 	result.ReplaceFirst("%s", arg1);
 	result.ReplaceFirst("%s", arg2);
+	return result;
+}
+
+inline BString
+TF3(StringKey key, const char* arg1, const char* arg2, const char* arg3)
+{
+	BString result(TF2(key, arg1, arg2));
+	result.ReplaceFirst("%s", arg3);
 	return result;
 }
 
