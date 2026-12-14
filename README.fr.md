@@ -6,6 +6,10 @@ R AppMarket vous permet de parcourir et d'installer toutes les applications de c
 
 ![R AppMarket](screenshot.png)
 
+## Mises à jour
+
+Les paquets installés dont un dépôt propose une version plus récente sont marqués **mise à jour**, avec les deux versions sous le nom. **Afficher : Mises à jour** ne liste qu'eux ; le bouton **Mettre à jour** d'une ligne met à jour ce paquet, **Tout mettre à jour** les met tous à jour en un seul `pkgman update`. Les dépôts sont vérifiés (`pkgman refresh`) au lancement de R AppMarket, et de nouveau avec **Dépôts > Rechercher des mises à jour**.
+
 ## Installation
 
 Disponible pour **arm64**, **x86_64** et **x86** 32 bits (hybride gcc2).

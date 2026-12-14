@@ -6,6 +6,10 @@ R AppMarket ti permette di cercare e installare tutte le app di ogni repository 
 
 ![R AppMarket](screenshot.png)
 
+## Aggiornamenti
+
+I pacchetti installati che hanno una versione più recente in un repository sono segnati con **aggiornamento**, con entrambe le versioni sotto il nome. **Mostra: Aggiornamenti** elenca solo quelli; il pulsante **Aggiorna** di una riga aggiorna quel pacchetto, **Aggiorna tutto** li aggiorna tutti con un solo `pkgman update`. I repository vengono controllati (`pkgman refresh`) all'avvio di R AppMarket e di nuovo con **Repository > Cerca aggiornamenti**.
+
 ## Installazione
 
 Disponibile per **arm64**, **x86_64** e **x86** a 32 bit (ibrido gcc2).

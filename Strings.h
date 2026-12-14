@@ -47,6 +47,22 @@ enum StringKey {
 	kAddDesktopIconQuestion, // "Add \"%s\" to the Desktop?" -- asked after a successful install
 	kNoButton,
 	kAddToDesktopButton,
+	kShowLabel,            // "Show:" -- the all/installed/updates filter
+	kShowAll,
+	kShowInstalled,
+	kShowUpdates,          // "Updates (%d)"
+	kUpdate,               // per-row button
+	kUpdatingShort,        // per-row button label while that row's update runs
+	kUpdating,             // "Updating %s..."
+	kUpdatedDone,          // "%s: updated."
+	kUpdateBadge,          // label inside the orange row badge
+	kUpdateAll,            // "Update all (%d)"
+	kCheckingUpdates,
+	kUpdatesAvailable,     // "%d updates available"
+	kUpToDate,
+	kInstalledVersion,     // "Installed version: %s"
+	kAvailableVersion,     // "Available version: %s"
+	kMenuCheckUpdates,
 	kStringCount
 };
 
@@ -88,6 +104,22 @@ static const char* kTable[kStringCount][6] = {
 	/* kAddDesktopIconQuestion */ {"Add \"%s\" to the Desktop?", "\"%s\"을(를) 데스크탑에 추가할까요?", "\"%s\" をデスクトップに追加しますか?", "Aggiungere \"%s\" alla Scrivania?", "Ajouter \"%s\" au Bureau ?", "¿Añadir \"%s\" al Escritorio?"},
 	/* kNoButton            */ {"No", "아니요", "いいえ", "No", "Non", "No"},
 	/* kAddToDesktopButton  */ {"Add to Desktop", "데스크탑에 추가", "デスクトップに追加", "Aggiungi alla Scrivania", "Ajouter au Bureau", "Añadir al Escritorio"},
+	/* kShowLabel           */ {"Show:", "보기:", "表示:", "Mostra:", "Afficher :", "Mostrar:"},
+	/* kShowAll             */ {"All packages", "모든 패키지", "すべてのパッケージ", "Tutti i pacchetti", "Tous les paquets", "Todos los paquetes"},
+	/* kShowInstalled       */ {"Installed", "설치됨", "インストール済み", "Installati", "Installés", "Instalados"},
+	/* kShowUpdates         */ {"Updates (%d)", "업데이트 (%d)", "アップデート (%d)", "Aggiornamenti (%d)", "Mises à jour (%d)", "Actualizaciones (%d)"},
+	/* kUpdate              */ {"Update", "업데이트", "アップデート", "Aggiorna", "Mettre à jour", "Actualizar"},
+	/* kUpdatingShort       */ {"Updating...", "업데이트 중...", "アップデート中...", "Aggiornamento...", "Mise à jour...", "Actualizando..."},
+	/* kUpdating            */ {"Updating %s...", "%s 업데이트 중...", "%sをアップデート中...", "Aggiornamento di %s...", "Mise à jour de %s...", "Actualizando %s..."},
+	/* kUpdatedDone         */ {"%s: updated.", "%s: 업데이트됨.", "%s: アップデート完了。", "%s: aggiornato.", "%s : mis à jour.", "%s: actualizado."},
+	/* kUpdateBadge         */ {"update", "업데이트", "アップデート", "aggiornamento", "mise à jour", "actualización"},
+	/* kUpdateAll           */ {"Update all (%d)", "모두 업데이트 (%d)", "すべてアップデート (%d)", "Aggiorna tutto (%d)", "Tout mettre à jour (%d)", "Actualizar todo (%d)"},
+	/* kCheckingUpdates     */ {"Checking for updates...", "업데이트 확인 중...", "アップデートを確認中...", "Ricerca aggiornamenti...", "Recherche de mises à jour...", "Buscando actualizaciones..."},
+	/* kUpdatesAvailable    */ {"%d updates available", "업데이트 %d개", "アップデート %d件", "%d aggiornamenti disponibili", "%d mises à jour disponibles", "%d actualizaciones disponibles"},
+	/* kUpToDate            */ {"everything installed is up to date", "설치된 패키지는 모두 최신", "インストール済みはすべて最新", "tutto ciò che è installato è aggiornato", "tout ce qui est installé est à jour", "todo lo instalado está actualizado"},
+	/* kInstalledVersion    */ {"Installed version: %s", "설치된 버전: %s", "インストール済みのバージョン: %s", "Versione installata: %s", "Version installée : %s", "Versión instalada: %s"},
+	/* kAvailableVersion    */ {"Available version: %s", "새 버전: %s", "新しいバージョン: %s", "Versione disponibile: %s", "Version disponible : %s", "Versión disponible: %s"},
+	/* kMenuCheckUpdates    */ {"Check for Updates", "업데이트 확인", "アップデートを確認", "Cerca aggiornamenti", "Rechercher des mises à jour", "Buscar actualizaciones"},
 };
 
 static const char* kLanguageCodes[6] = {"en", "ko", "ja", "it", "fr", "es"};

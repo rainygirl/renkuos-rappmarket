@@ -37,13 +37,18 @@
 #include <OS.h>
 #include <StringList.h>
 #include <package/PackageInfo.h>
+#include <package/PackageInfoSet.h>
 #include <package/PackageRoster.h>
+#include <package/PackageVersion.h>
 #include <package/RepositoryCache.h>
 
 #include <dlfcn.h>
+#include <sys/wait.h>
 
 using BPackageKit::BPackageInfo;
+using BPackageKit::BPackageInfoSet;
 using BPackageKit::BPackageRoster;
+using BPackageKit::BPackageVersion;
 using BPackageKit::BRepositoryCache;
 
 #include <algorithm>
@@ -214,6 +219,15 @@ static const uint32 kMsgShowAddRepo = 'RAdS';
 static const uint32 kMsgAddRepo = 'RAdd';
 static const uint32 kMsgRemoveRepo = 'RRmv';
 static const uint32 kMsgInstallLog = 'RInL';
+static const uint32 kMsgStatusDone = 'RStD';
+static const uint32 kMsgUpdateAll = 'RUpA';
+static const uint32 kMsgCheckUpdates = 'RChk';
+
+// What a pkgman job does (InstallJob::kind, PackageItem's busy state).
+enum JobKind { kJobInstall, kJobUninstall, kJobUpdate };
+
+// The Show: filter.
+enum ShowMode { kShowAllPackages, kShowInstalledPackages, kShowUpdatablePackages };
 
 // Above this, the icon prefetch skips downloading a package's .hpkg at
 // all -- the point is a quick icon, not a way to pre-fetch large
@@ -378,8 +392,9 @@ public:
 		fInstalled(installed),
 		fIcon(NULL),
 		fBusy(false),
-		fBusyInstall(false),
+		fBusyKind(kJobInstall),
 		fButtonRect(),
+		fUpdateRect(),
 		fHovered(false)
 	{
 	}
@@ -397,6 +412,17 @@ public:
 	bool Installed() const { return fInstalled; }
 	void SetInstalled(bool installed) { fInstalled = installed; }
 
+	// Set from the package kit (see StatusThreadFunc): the installed version
+	// and, when a repo has a newer one, that version (empty otherwise).
+	const BString& InstalledVersion() const { return fInstalledVersion; }
+	const BString& LatestVersion() const { return fLatestVersion; }
+	void SetVersions(const BString& installed, const BString& latest)
+	{
+		fInstalledVersion = installed;
+		fLatestVersion = latest;
+	}
+	bool HasUpdate() const { return fInstalled && fLatestVersion.Length() > 0; }
+
 	// Owns whatever bitmap it's handed (deletes the previous one first).
 	BBitmap* Icon() const { return fIcon; }
 	void SetIcon(BBitmap* icon)
@@ -406,17 +432,17 @@ public:
 	}
 
 	// Set while this row's own install/uninstall job is in flight (see
-	// AppMarketWindow::_StartInstallJob/_HandleOpDone) -- shows a "..."
+	// AppMarketWindow::_StartJob/_HandleOpDone) -- shows a "..."
 	// label on this row's button instead of Install/Uninstall and makes it
 	// unclickable. sButtonsEnabled is separate and global: pkgman isn't
 	// safe to run twice concurrently against the same package database,
 	// so every row's button is disabled while *any* row has a job running,
 	// not just the one that started it.
 	bool IsBusy() const { return fBusy; }
-	void SetBusy(bool busy, bool install)
+	void SetBusy(bool busy, JobKind kind)
 	{
 		fBusy = busy;
-		fBusyInstall = install;
+		fBusyKind = kind;
 	}
 	bool IsButtonClickable() const { return sButtonsEnabled && !fBusy; }
 
@@ -431,6 +457,8 @@ public:
 	// same rect DrawItem just painted, without duplicating its font-metric
 	// math.
 	BRect ButtonRect() const { return fButtonRect; }
+	// The Update button left of it; invalid when there is no update.
+	BRect UpdateButtonRect() const { return fUpdateRect; }
 
 	static bool sButtonsEnabled;
 
@@ -522,9 +550,12 @@ public:
 		// same smallFont as the repo/description text for consistency.
 		BString installLabel(T(kInstall));
 		BString uninstallLabel(T(kUninstall));
+		BString updateLabel(T(kUpdate));
 		owner->SetFont(&smallFont);
 		float buttonTextWidth = std::max(owner->StringWidth(installLabel.String()),
 			owner->StringWidth(uninstallLabel.String()));
+		buttonTextWidth = std::max(buttonTextWidth,
+			owner->StringWidth(updateLabel.String()));
 		owner->SetFont(&font);
 
 		float buttonHeight = ceilf(sfh.ascent + sfh.descent) + Px(10);
@@ -537,8 +568,19 @@ public:
 		fButtonRect = BRect(buttonRight - buttonWidth, buttonTop, buttonRight,
 			buttonTop + buttonHeight);
 
+		// An installed package with a newer version in a repo gets a second,
+		// orange Update button to the left of Uninstall.
+		bool hasUpdate = HasUpdate();
+		float buttonsWidth = buttonWidth;
+		if (hasUpdate) {
+			fUpdateRect = fButtonRect;
+			fUpdateRect.OffsetBy(-(buttonWidth + Px(8)), 0);
+			buttonsWidth += buttonWidth + Px(8);
+		} else
+			fUpdateRect = BRect();
+
 		float textX = iconX + kIconPreviewSize + Px(8);
-		float maxTextWidth = frame.right - textX - Px(6) - (buttonWidth + Px(14));
+		float maxTextWidth = frame.right - textX - Px(6) - (buttonsWidth + Px(14));
 
 		// The "installed" badge is a small rounded pill drawn after the
 		// name, not appended as "(installed)" text -- measured first (in
@@ -551,7 +593,7 @@ public:
 		if (fInstalled) {
 			badgeFont.SetSize(font.Size() * 0.7f);
 			badgeFont.GetHeight(&bfh);
-			badgeLabel = T(kInstalled);
+			badgeLabel = T(hasUpdate ? kUpdateBadge : kInstalled);
 			owner->SetFont(&badgeFont);
 			badgeWidth = owner->StringWidth(badgeLabel.String()) + 16.0f;
 			badgeHeight = ceilf(bfh.ascent + bfh.descent) + 8.0f;
@@ -569,8 +611,9 @@ public:
 		owner->SetFont(&font);
 
 		if (fInstalled) {
-			static const rgb_color kBadgeBackground = { 76, 175, 80, 255 };
-			static const rgb_color kBadgeTextColor = { 255, 255, 255, 255 };
+			rgb_color badgeBackground = hasUpdate
+				? MakeColor(245, 124, 0) : MakeColor(76, 175, 80);
+			rgb_color badgeTextColor = MakeColor(255, 255, 255);
 
 			float nameLineCenter = frame.top + 5.0f + (bdfh.ascent + bdfh.descent) / 2.0f;
 			float badgeLeft = textX + boldFont.StringWidth(nameText.String()) + 8.0f;
@@ -578,12 +621,12 @@ public:
 			BRect badgeRect(badgeLeft, badgeTop,
 				badgeLeft + badgeWidth, badgeTop + badgeHeight);
 
-			owner->SetHighColor(kBadgeBackground);
+			owner->SetHighColor(badgeBackground);
 			owner->FillRoundRect(badgeRect, badgeHeight / 2.0f, badgeHeight / 2.0f);
 
 			owner->SetFont(&badgeFont);
-			owner->SetHighColor(kBadgeTextColor);
-			owner->SetLowColor(kBadgeBackground);
+			owner->SetHighColor(badgeTextColor);
+			owner->SetLowColor(badgeBackground);
 			float badgeBaseline = badgeTop
 				+ (badgeHeight - (bfh.ascent + bfh.descent)) / 2.0f + bfh.ascent;
 			owner->DrawString(badgeLabel.String(), BPoint(badgeLeft + 8.0f, badgeBaseline));
@@ -591,7 +634,16 @@ public:
 			owner->SetLowColor(background);
 		}
 
-		if (fShortDesc.Length() > 0) {
+		// With an update, the second line starts "1.0.0-4 -> 1.0.0-9 . ".
+		BString secondLine(fShortDesc);
+		if (hasUpdate) {
+			BString versions(fInstalledVersion);
+			versions << " \xe2\x86\x92 " << fLatestVersion;
+			if (secondLine.Length() > 0)
+				versions << "  \xc2\xb7  " << secondLine;
+			secondLine = versions;
+		}
+		if (secondLine.Length() > 0) {
 			owner->SetFont(&smallFont);
 
 			// A muted version of the text color, blended toward the
@@ -605,7 +657,7 @@ public:
 			owner->SetHighColor(descColor);
 			owner->SetLowColor(background);
 
-			BString descText(fShortDesc);
+			BString descText(secondLine);
 			owner->TruncateString(&descText, B_TRUNCATE_END, maxTextWidth);
 			float descBaseline = nameBaseline + bdfh.descent + 3.0f + sfh.ascent;
 			owner->DrawString(descText.String(), BPoint(textX, descBaseline));
@@ -622,14 +674,24 @@ public:
 		// of its usual label), or for every row at once while some other
 		// row's job is running -- pkgman isn't safe to invoke twice
 		// concurrently against the same package database.
-		BString buttonLabel = fBusy
-			? BString(T(fBusyInstall ? kInstallingShort : kRemovingShort))
+		BString buttonLabel = fBusy && fBusyKind != kJobUpdate
+			? BString(T(fBusyKind == kJobInstall ? kInstallingShort : kRemovingShort))
 			: (fInstalled ? uninstallLabel : installLabel);
+
+		bool clickable = sButtonsEnabled && !fBusy;
+		if (hasUpdate) {
+			_DrawButton(owner, fUpdateRect,
+				fBusy && fBusyKind == kJobUpdate ? T(kUpdatingShort) : T(kUpdate),
+				clickable ? MakeColor(245, 124, 0) : tint_color(background, B_DARKEN_2_TINT),
+				clickable ? MakeColor(255, 255, 255) : tint_color(background, B_DARKEN_4_TINT),
+				smallFont, sfh);
+			owner->SetFont(&font);
+			owner->SetLowColor(background);
+		}
 
 		owner->SetFont(&smallFont);
 		float buttonLabelWidth = owner->StringWidth(buttonLabel.String());
 
-		bool clickable = sButtonsEnabled && !fBusy;
 		rgb_color buttonFill, buttonTextColor;
 		if (!clickable) {
 			buttonFill = tint_color(background, B_DARKEN_2_TINT);
@@ -661,16 +723,34 @@ public:
 	}
 
 private:
+	void _DrawButton(BView* owner, BRect rect, const char* label,
+		rgb_color fill, rgb_color textColor, const BFont& font,
+		const font_height& fh)
+	{
+		owner->SetHighColor(fill);
+		owner->FillRoundRect(rect, 4.0f, 4.0f);
+		owner->SetFont(&font);
+		owner->SetHighColor(textColor);
+		owner->SetLowColor(fill);
+		float baseline = rect.top
+			+ (rect.Height() - (fh.ascent + fh.descent)) / 2.0f + fh.ascent;
+		float x = rect.left + (rect.Width() - owner->StringWidth(label)) / 2.0f;
+		owner->DrawString(label, BPoint(x, baseline));
+	}
+
 	BString fName;
 	BString fRepo;
 	BString fRepoUrl;
 	BString fShortDesc;
 	BString fFullDesc;
+	BString fInstalledVersion;
+	BString fLatestVersion;
 	bool fInstalled;
 	BBitmap* fIcon;
 	bool fBusy;
-	bool fBusyInstall;
+	JobKind fBusyKind;
 	BRect fButtonRect;
+	BRect fUpdateRect;
 	bool fHovered;
 };
 
@@ -707,14 +787,18 @@ public:
 	{
 		int32 index = IndexOf(where);
 		PackageItem* item = index >= 0 ? (PackageItem*)ItemAt(index) : NULL;
-		if (item != NULL && item->ButtonRect().Contains(where)
-				&& item->IsButtonClickable()) {
-			if (CurrentSelection() != index)
-				Select(index);
-			BMessage action(kMsgAction);
-			action.AddInt32("index", index);
-			Window()->PostMessage(&action);
-			return;
+		if (item != NULL && item->IsButtonClickable()) {
+			bool onUpdate = item->UpdateButtonRect().IsValid()
+				&& item->UpdateButtonRect().Contains(where);
+			if (onUpdate || item->ButtonRect().Contains(where)) {
+				if (CurrentSelection() != index)
+					Select(index);
+				BMessage action(kMsgAction);
+				action.AddInt32("index", index);
+				action.AddBool("update", onUpdate);
+				Window()->PostMessage(&action);
+				return;
+			}
 		}
 		BListView::MouseDown(where);
 	}
@@ -754,8 +838,13 @@ private:
 
 struct InstallJob {
 	BMessenger target;
-	BString name;
-	bool install; // true = install, false = uninstall
+	JobKind kind;
+	// One pkgman transaction for all of them.
+	BStringList names;
+	// kJobUpdate: for each name, the version to reach and the repo the app
+	// listed it from.
+	BStringList versions;
+	BStringList repoUrls;
 };
 
 // Repos the user has added beyond the built-in kRepos table (see
@@ -926,11 +1015,11 @@ CollectPackageTexts(void* context, const BPackageInfo& info)
 	return true;
 }
 
-// Reads every configured repo's local cache once, in-process, instead of
-// one `pkgman info` per package. False when this libpackage lacks
-// GetPackageInfos (R1 Beta 4); the caller then falls back to pkgman info.
+// Hands every package of every configured repo's local cache to
+// `callback`, in-process. False when this libpackage lacks GetPackageInfos
+// (R1 Beta 4).
 static bool
-LoadRepoPackageTexts(PackageTextMap* texts)
+ForEachRepositoryPackage(PackageInfoCallback callback, void* context)
 {
 	GetPackageInfosFunc getPackageInfos
 		= (GetPackageInfosFunc)dlsym(RTLD_DEFAULT, kGetPackageInfosSymbol);
@@ -953,10 +1042,190 @@ LoadRepoPackageTexts(PackageTextMap* texts)
 		} storage;
 		BRepositoryCache* cache = new(storage.bytes) BRepositoryCache;
 		if (roster.GetRepositoryCache(names.StringAt(i), cache) == B_OK)
-			getPackageInfos(cache, CollectPackageTexts, texts);
+			getPackageInfos(cache, callback, context);
 		cache->~BRepositoryCache();
 	}
 	return true;
+}
+
+
+// Reads every package's texts from the repo caches once instead of one
+// `pkgman info` per package. False on R1 Beta 4; the caller then falls back
+// to pkgman info.
+static bool
+LoadRepoPackageTexts(PackageTextMap* texts)
+{
+	return ForEachRepositoryPackage(CollectPackageTexts, texts);
+}
+
+
+// --- versions -----------------------------------------------------------
+//
+// Which installed packages have a newer version: the installed ones are
+// what the package kit reports active in the system location, the newest
+// of each name is taken from the repo caches (after a `pkgman refresh`),
+// and both are compared by BPackageVersion::Compare, the same rules
+// pkgman's solver uses (major.minor.micro~prerelease-revision).
+
+typedef std::map<BString, BPackageVersion> VersionMap;
+
+static bool
+CollectInstalledVersions(VersionMap* installed)
+{
+	BPackageRoster roster;
+	BPackageInfoSet infos;
+	if (roster.GetActivePackages(
+			BPackageKit::B_PACKAGE_INSTALLATION_LOCATION_SYSTEM, infos) != B_OK)
+		return false;
+	BPackageInfoSet::Iterator it = infos.GetIterator();
+	while (it.HasNext()) {
+		const BPackageInfo* info = it.Next();
+		if (info != NULL)
+			(*installed)[info->Name()] = info->Version();
+	}
+	return true;
+}
+
+
+static bool
+CollectLatestVersion(void* context, const BPackageInfo& info)
+{
+	VersionMap* latest = (VersionMap*)context;
+	VersionMap::iterator found = latest->find(info.Name());
+	if (found == latest->end())
+		(*latest)[info.Name()] = info.Version();
+	else if (info.Version().Compare(found->second) > 0)
+		found->second = info.Version();
+	return true;
+}
+
+
+static void
+SkipJsonSpace(const char*& p)
+{
+	while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r' || *p == ',')
+		p++;
+}
+
+
+// Reads a JSON string at p (no escapes in what it is used for: package
+// names and versions). False when p is not at one.
+static bool
+ReadJsonString(const char*& p, BString* value)
+{
+	SkipJsonSpace(p);
+	if (*p != '"')
+		return false;
+	const char* start = ++p;
+	while (*p != '\0' && *p != '"')
+		p++;
+	if (*p != '"')
+		return false;
+	value->SetTo(start, (int32)(p - start));
+	p++;
+	return true;
+}
+
+
+// Without GetPackageInfos (R1 Beta 4) the repo caches cannot be read here;
+// the newest versions of this architecture's pkgman.rainygirl.com packages
+// then come from the site's versions.json instead:
+// {"<repo>": {"<package>": {"version": "1.1.1-1", "date": "..."}}}.
+static void
+LoadLatestFromVersionsJson(VersionMap* latest)
+{
+	BString json = RunCaptured(
+		"curl -fsS https://pkgman.rainygirl.com/versions.json 2>/dev/null");
+	BString key("\"");
+	key << PackageArch() << "\"";
+	int32 at = json.FindFirst(key);
+	if (at < 0)
+		return;
+	const char* p = json.String() + at + key.Length();
+	SkipJsonSpace(p);
+	if (*p++ != ':')
+		return;
+	SkipJsonSpace(p);
+	if (*p++ != '{')
+		return;
+	while (true) {
+		SkipJsonSpace(p);
+		BString name;
+		if (!ReadJsonString(p, &name))
+			return;
+		SkipJsonSpace(p);
+		if (*p++ != ':')
+			return;
+		SkipJsonSpace(p);
+		if (*p++ != '{')
+			return;
+		while (true) {
+			SkipJsonSpace(p);
+			if (*p == '}') {
+				p++;
+				break;
+			}
+			BString field, value;
+			if (!ReadJsonString(p, &field))
+				return;
+			SkipJsonSpace(p);
+			if (*p++ != ':' || !ReadJsonString(p, &value))
+				return;
+			if (field == "version") {
+				BPackageVersion version(value);
+				VersionMap::iterator found = latest->find(name);
+				if (found == latest->end())
+					(*latest)[name] = version;
+				else if (version.Compare(found->second) > 0)
+					found->second = version;
+			}
+		}
+	}
+}
+
+
+struct StatusJob {
+	BMessenger target;
+	bool refresh;
+	BStringList names;
+};
+
+// Reports, for every listed package that is installed, its installed
+// version and -- if a repo has a newer one -- that version. With `refresh`
+// it first runs `pkgman refresh`, so the repo caches are current.
+static int32
+StatusThreadFunc(void* data)
+{
+	StatusJob* job = (StatusJob*)data;
+
+	if (job->refresh)
+		RunCaptured("pkgman refresh < /dev/null > /dev/null 2>&1");
+
+	VersionMap installed, latest;
+	bool rosterOK = CollectInstalledVersions(&installed);
+	if (!ForEachRepositoryPackage(CollectLatestVersion, &latest))
+		LoadLatestFromVersionsJson(&latest);
+
+	BMessage done(kMsgStatusDone);
+	done.AddBool("refreshed", job->refresh);
+	done.AddBool("roster", rosterOK);
+	for (int32 i = 0; i < job->names.CountStrings(); i++) {
+		const BString& name = job->names.StringAt(i);
+		VersionMap::const_iterator have = installed.find(name);
+		if (have == installed.end())
+			continue;
+		BString newer;
+		VersionMap::const_iterator best = latest.find(name);
+		if (best != latest.end() && best->second.Compare(have->second) > 0)
+			newer = best->second.ToString();
+		done.AddString("name", name);
+		done.AddString("installed", have->second.ToString());
+		done.AddString("latest", newer);
+	}
+	job->target.SendMessage(&done);
+
+	delete job;
+	return 0;
 }
 
 // Finds `name`'s current .hpkg filename in a repo by scraping its plain
@@ -1209,9 +1478,11 @@ IsWorthLoggingLine(const BString& line)
 // InstallWizard's install log instead of a single static status line
 // shown only after the fact.
 static BString
-RunCapturedStreaming(const char* command, const BMessenger& target)
+RunCapturedStreaming(const char* command, const BMessenger& target,
+	int* exitStatus)
 {
 	BString result;
+	*exitStatus = -1;
 	FILE* pipe = popen(command, "r");
 	if (pipe == NULL)
 		return result;
@@ -1253,7 +1524,9 @@ RunCapturedStreaming(const char* command, const BMessenger& target)
 			target.SendMessage(&log);
 		}
 	}
-	pclose(pipe);
+	int status = pclose(pipe);
+	if (status != -1 && WIFEXITED(status))
+		*exitStatus = WEXITSTATUS(status);
 	return result;
 }
 
@@ -1383,13 +1656,112 @@ OfferDesktopIcon(const BString& name)
 static const char* kSystemRepoURL = "https://pkgman.rainygirl.com/arm64-system";
 static const char* kSystemRepoName = "RENKU System";
 
+static void
+SendLog(const BMessenger& target, const BString& text)
+{
+	BMessage log(kMsgInstallLog);
+	log.AddString("text", text);
+	target.SendMessage(&log);
+}
+
+
+static BString
+ShellQuote(const BString& text)
+{
+	BString quoted(text);
+	quoted.ReplaceAll("'", "'\\''");
+	quoted.Prepend("'");
+	quoted.Append("'");
+	return quoted;
+}
+
+
+// Names of the job whose installed version is still below the one asked
+// for.
+static void
+FindNotUpdated(const InstallJob* job, BStringList* names, BStringList* versions,
+	BStringList* repoUrls)
+{
+	VersionMap installed;
+	CollectInstalledVersions(&installed);
+	for (int32 i = 0; i < job->names.CountStrings(); i++) {
+		BPackageVersion wanted(job->versions.StringAt(i));
+		VersionMap::const_iterator have = installed.find(job->names.StringAt(i));
+		if (have != installed.end() && have->second.Compare(wanted) >= 0)
+			continue;
+		names->Add(job->names.StringAt(i));
+		versions->Add(job->versions.StringAt(i));
+		repoUrls->Add(job->repoUrls.StringAt(i));
+	}
+}
+
+
+// `pkgman update` leaves a package alone when the repository's newer one
+// has another vendor (libsolv does not change vendors on an update; older
+// builds of some of these packages say "Haiku Project", newer ones
+// "RENKU"), and reports nothing to do. Installing the .hpkg file itself is
+// an explicit choice the solver accepts, so for each package still below
+// its version this downloads <repo>/packages/<name>-<version>-<arch>.hpkg
+// and installs those files in one more transaction.
+static void
+UpdateFromFiles(const InstallJob* job, int* exitStatus)
+{
+	BStringList names, versions, repoUrls;
+	FindNotUpdated(job, &names, &versions, &repoUrls);
+	if (names.CountStrings() == 0)
+		return;
+
+	BString tmpDir = RunCaptured("mktemp -d");
+	tmpDir.Trim();
+	if (tmpDir.Length() == 0)
+		return;
+
+	BString installCmd("pkgman install -y");
+	int32 files = 0;
+	for (int32 i = 0; i < names.CountStrings(); i++) {
+		const char* arches[] = { PackageArch(), "any" };
+		for (int32 a = 0; a < 2; a++) {
+			BString file(names.StringAt(i));
+			file << "-" << versions.StringAt(i) << "-" << arches[a] << ".hpkg";
+			BString path(tmpDir);
+			path << "/" << file;
+			BString url(repoUrls.StringAt(i));
+			url << "/packages/" << file;
+			BString fetch("curl -fsS -o ");
+			fetch << ShellQuote(path) << " " << ShellQuote(url) << " 2>/dev/null";
+			if (system(fetch.String()) == 0) {
+				BString line("$ curl ");
+				line << url;
+				SendLog(job->target, line);
+				installCmd << " " << ShellQuote(path);
+				files++;
+				break;
+			}
+		}
+	}
+
+	if (files > 0) {
+		installCmd << " < /dev/null 2>&1";
+		BString line("$ ");
+		line << installCmd;
+		SendLog(job->target, line);
+		RunCapturedStreaming(installCmd.String(), job->target, exitStatus);
+	}
+
+	BString rmCmd("rm -rf ");
+	rmCmd << ShellQuote(tmpDir);
+	system(rmCmd.String());
+}
+
+
 static int32
 InstallThreadFunc(void* data)
 {
 	InstallJob* job = (InstallJob*)data;
 
 	bool addedSystemRepo = false;
-	if (job->install && job->name == "rust_bin" && !IsRepoKnown(kSystemRepoURL)) {
+	if (job->kind != kJobUninstall && job->names.HasString("rust_bin")
+			&& strcmp(CurrentArch(), "arm64") == 0 && !IsRepoKnown(kSystemRepoURL)) {
 		BMessage repoLog(kMsgInstallLog);
 		repoLog.AddString("text",
 			"rust_bin needs a native toolchain -- adding the RENKU System repo for it...");
@@ -1401,13 +1773,17 @@ InstallThreadFunc(void* data)
 		addedSystemRepo = IsRepoKnown(kSystemRepoURL);
 	}
 
+	static const char* kVerbs[] = { "install", "uninstall", "update" };
 	BString cmd("pkgman ");
-	cmd << (job->install ? "install" : "uninstall") << " -y '";
+	cmd << kVerbs[job->kind] << " -y";
 	// Package names come only from packages.txt, a trusted source we just
 	// fetched ourselves -- but quote defensively anyway.
-	BString escaped(job->name);
-	escaped.ReplaceAll("'", "'\\''");
-	cmd << escaped << "' 2>&1";
+	for (int32 i = 0; i < job->names.CountStrings(); i++) {
+		BString escaped(job->names.StringAt(i));
+		escaped.ReplaceAll("'", "'\\''");
+		cmd << " '" << escaped << "'";
+	}
+	cmd << " < /dev/null 2>&1";
 
 	BString logLine("$ ");
 	logLine << cmd;
@@ -1415,7 +1791,10 @@ InstallThreadFunc(void* data)
 	startLog.AddString("text", logLine);
 	job->target.SendMessage(&startLog);
 
-	BString output = RunCapturedStreaming(cmd.String(), job->target);
+	int exitStatus;
+	BString output = RunCapturedStreaming(cmd.String(), job->target, &exitStatus);
+	if (job->kind == kJobUpdate)
+		UpdateFromFiles(job, &exitStatus);
 
 	if (addedSystemRepo) {
 		BMessage dropLog(kMsgInstallLog);
@@ -1430,13 +1809,26 @@ InstallThreadFunc(void* data)
 		RunCaptured(dropCmd.String());
 	}
 
-	bool success = IsPackageInstalled(job->name) == job->install;
-	if (success && job->install)
-		OfferDesktopIcon(job->name);
+	// An update leaves the package installed either way: it went through
+	// when every package is at its new version.
+	bool success = true;
+	if (job->kind == kJobUpdate) {
+		BStringList names, versions, repoUrls;
+		FindNotUpdated(job, &names, &versions, &repoUrls);
+		success = names.CountStrings() == 0;
+	} else {
+		for (int32 i = 0; i < job->names.CountStrings(); i++) {
+			if (IsPackageInstalled(job->names.StringAt(i)) != (job->kind == kJobInstall))
+				success = false;
+		}
+	}
+	if (success && job->kind == kJobInstall && job->names.CountStrings() == 1)
+		OfferDesktopIcon(job->names.StringAt(0));
 
 	BMessage done(kMsgOpDone);
-	done.AddString("name", job->name);
-	done.AddBool("install", job->install);
+	for (int32 i = 0; i < job->names.CountStrings(); i++)
+		done.AddString("name", job->names.StringAt(i));
+	done.AddInt32("kind", job->kind);
 	done.AddBool("success", success);
 	done.AddString("output", output);
 	job->target.SendMessage(&done);
@@ -1610,6 +2002,8 @@ public:
 		fAllPackages(20),
 		fSortMode(kSortByPackage),
 		fOperationInProgress(false),
+		fUpdateCount(0),
+		fDescribedItem(NULL),
 		fActiveIconFetches(0),
 		fIconGeneration(0)
 	{
@@ -1628,8 +2022,19 @@ public:
 		fSortMenu->AddItem(new BMenuItem(T(kSortByRepo), new BMessage(kMsgSortChanged)));
 		fSortMenu->ItemAt(0)->SetMarked(true);
 		fSortField = new BMenuField("sort-by", T(kSortLabel), fSortMenu);
+
+		fShowMenu = new BPopUpMenu(T(kShowAll));
+		fShowMenu->AddItem(new BMenuItem(T(kShowAll), new BMessage(kMsgFilterChanged)));
+		fShowMenu->AddItem(new BMenuItem(T(kShowInstalled),
+			new BMessage(kMsgFilterChanged)));
+		fShowMenu->AddItem(new BMenuItem(TFInt(kShowUpdates, 0).String(),
+			new BMessage(kMsgFilterChanged)));
+		fShowMenu->ItemAt(0)->SetMarked(true);
+		fShowField = new BMenuField("show", T(kShowLabel), fShowMenu);
+
 		fFilterMenu->SetTargetForItems(this);
 		fSortMenu->SetTargetForItems(this);
+		fShowMenu->SetTargetForItems(this);
 
 		// SetModificationMessage, not the default invocation message --
 		// that only fires on Enter/focus-loss, and a search box is
@@ -1653,6 +2058,10 @@ public:
 			new BMessage(kMsgShowAddRepo));
 		repoMenu->AddItem(addRepoItem);
 		addRepoItem->SetTarget(this);
+		BMenuItem* checkItem = new BMenuItem(T(kMenuCheckUpdates),
+			new BMessage(kMsgCheckUpdates));
+		repoMenu->AddItem(checkItem);
+		checkItem->SetTarget(this);
 		repoMenu->AddSeparatorItem();
 		// Populated by _RebuildRemoveRepoMenu from fCustomRepos only -- a
 		// built-in repo (kRepos) never appears here, so it can't be
@@ -1678,6 +2087,11 @@ public:
 		descScroll->SetExplicitMaxSize(BSize(B_SIZE_UNLIMITED, Px(220)));
 
 		fStatus = new BStringView("status", T(kLoading));
+		fStatus->SetExplicitMinSize(BSize(Px(200), B_SIZE_UNSET));
+
+		fUpdateAllButton = new BButton("update-all", TFInt(kUpdateAll, 0).String(),
+			new BMessage(kMsgUpdateAll));
+		fUpdateAllButton->SetEnabled(false);
 
 		// The name-only BView/BListView constructors leave the view with no
 		// frame at all -- they're meant to be driven entirely by a BLayout,
@@ -1693,6 +2107,7 @@ public:
 				.AddGroup(B_HORIZONTAL, 10)
 					.Add(fFilterField)
 					.Add(fSortField)
+					.Add(fShowField)
 					.AddGlue()
 					.Add(fSearchField)
 				.End()
@@ -1701,6 +2116,7 @@ public:
 				.AddGroup(B_HORIZONTAL, 10)
 					.Add(fStatus)
 					.AddGlue()
+					.Add(fUpdateAllButton)
 				.End()
 			.End();
 
@@ -1731,9 +2147,24 @@ public:
 				// what's already there, no fetch, no wait.
 				PackageItem* item
 					= (PackageItem*)fListView->ItemAt(fListView->CurrentSelection());
+				// The same row again (the list was rebuilt and it was
+				// re-selected): whatever the panel shows stays, a running
+				// job's log included.
+				if (item == fDescribedItem)
+					break;
+				fDescribedItem = item;
 				if (item != NULL) {
-					fDescriptionView->SetText(item->FullDescription().Length() > 0
+					BString text(item->FullDescription().Length() > 0
 						? item->FullDescription().String() : T(kNoDescription));
+					if (item->Installed() && item->InstalledVersion().Length() > 0) {
+						text << "\n\n"
+							<< TF(kInstalledVersion, item->InstalledVersion().String());
+						if (item->HasUpdate()) {
+							text << "\n"
+								<< TF(kAvailableVersion, item->LatestVersion().String());
+						}
+					}
+					fDescriptionView->SetText(text.String());
 				} else {
 					fDescriptionView->SetText("");
 				}
@@ -1748,11 +2179,45 @@ public:
 				// it carries rather than fListView->CurrentSelection().
 				int32 index = -1;
 				message->FindInt32("index", &index);
+				bool update = false;
+				message->FindBool("update", &update);
 				PackageItem* item = (PackageItem*)fListView->ItemAt(index);
-				if (item != NULL && !fOperationInProgress)
-					_StartInstallJob(!item->Installed(), item);
+				if (item != NULL && !fOperationInProgress) {
+					BStringList names;
+					names.Add(item->PackageName());
+					JobKind kind = update ? kJobUpdate
+						: (item->Installed() ? kJobUninstall : kJobInstall);
+					_StartJob(kind, names, item->PackageName());
+				}
 				break;
 			}
+
+			case kMsgUpdateAll:
+			{
+				if (fOperationInProgress)
+					break;
+				BStringList names;
+				for (int32 i = 0; i < fAllPackages.CountItems(); i++) {
+					if (fAllPackages.ItemAt(i)->HasUpdate())
+						names.Add(fAllPackages.ItemAt(i)->PackageName());
+				}
+				if (names.CountStrings() == 1)
+					_StartJob(kJobUpdate, names, names.StringAt(0));
+				else if (names.CountStrings() > 1) {
+					_StartJob(kJobUpdate, names,
+						TFInt(kPackagesCount, names.CountStrings()));
+				}
+				break;
+			}
+
+			case kMsgCheckUpdates:
+				if (!fOperationInProgress && fAllPackages.CountItems() > 0)
+					_StartStatusScan(true);
+				break;
+
+			case kMsgStatusDone:
+				_HandleStatusDone(message);
+				break;
 
 			case kMsgOpDone:
 				_HandleOpDone(message);
@@ -1928,6 +2393,7 @@ private:
 		// Old PackageItems are about to be deleted -- drop every view that
 		// might still be pointing at one of them first.
 		fDescriptionView->SetText("");
+		fDescribedItem = NULL;
 		fAllPackages.MakeEmpty();
 
 		BString name, repo, repoUrl, shortDesc, fullDesc;
@@ -1943,6 +2409,99 @@ private:
 		_RebuildRepoFilterMenu();
 		_RebuildVisibleList();
 		_QueueIconFetches();
+		_StartStatusScan(true);
+	}
+
+	// Asks StatusThreadFunc for the installed and newest versions of every
+	// listed package. With `refresh` (after loading the list, or Check for
+	// Updates) it runs `pkgman refresh` first; no other pkgman may run
+	// meanwhile, so the buttons are off until it reports back.
+	void _StartStatusScan(bool refresh)
+	{
+		StatusJob* job = new StatusJob;
+		job->target = BMessenger(this);
+		job->refresh = refresh;
+		for (int32 i = 0; i < fAllPackages.CountItems(); i++)
+			job->names.Add(fAllPackages.ItemAt(i)->PackageName());
+
+		if (refresh) {
+			fOperationInProgress = true;
+			PackageItem::sButtonsEnabled = false;
+			fUpdateAllButton->SetEnabled(false);
+			fListView->Invalidate();
+			fStatus->SetText(T(kCheckingUpdates));
+		}
+
+		thread_id t = spawn_thread(StatusThreadFunc, "appmarket-status",
+			B_NORMAL_PRIORITY, job);
+		if (t >= 0)
+			resume_thread(t);
+		else {
+			delete job;
+			if (refresh)
+				_EndOperation();
+		}
+	}
+
+	void _HandleStatusDone(BMessage* message)
+	{
+		bool refreshed = false, roster = false;
+		message->FindBool("refreshed", &refreshed);
+		message->FindBool("roster", &roster);
+
+		std::map<BString, int32> reported;
+		BString name;
+		for (int32 i = 0; message->FindString("name", i, &name) == B_OK; i++)
+			reported[name] = i;
+
+		fUpdateCount = 0;
+		for (int32 i = 0; i < fAllPackages.CountItems(); i++) {
+			PackageItem* item = fAllPackages.ItemAt(i);
+			std::map<BString, int32>::const_iterator found
+				= reported.find(item->PackageName());
+			if (found != reported.end()) {
+				BString installed, latest;
+				message->FindString("installed", found->second, &installed);
+				message->FindString("latest", found->second, &latest);
+				item->SetInstalled(true);
+				item->SetVersions(installed, latest);
+			} else {
+				if (roster)
+					item->SetInstalled(false);
+				item->SetVersions(BString(), BString());
+			}
+			if (item->HasUpdate())
+				fUpdateCount++;
+		}
+
+		fShowMenu->ItemAt(kShowUpdatablePackages)->SetLabel(
+			TFInt(kShowUpdates, fUpdateCount).String());
+		fUpdateAllButton->SetLabel(TFInt(kUpdateAll, fUpdateCount).String());
+
+		if (refreshed)
+			_EndOperation();
+		else
+			fUpdateAllButton->SetEnabled(fUpdateCount > 0 && !fOperationInProgress);
+		// After a job the status line keeps saying how it went.
+		BString status(fStatus->Text());
+		_RebuildVisibleList();
+		if (!refreshed)
+			fStatus->SetText(status.String());
+
+		// The selected row's version lines in the description panel (after a
+		// job it keeps the job's log instead).
+		if (refreshed && fListView->CurrentSelection() >= 0) {
+			fDescribedItem = NULL;
+			PostMessage(kMsgSelectionChanged);
+		}
+	}
+
+	void _EndOperation()
+	{
+		fOperationInProgress = false;
+		PackageItem::sButtonsEnabled = true;
+		fUpdateAllButton->SetEnabled(fUpdateCount > 0);
+		fListView->Invalidate();
 	}
 
 	// Repopulates the filter dropdown from whichever repos actually showed
@@ -2015,12 +2574,15 @@ private:
 		BString search(fSearchField->Text());
 		search.Trim();
 		bool hasSearch = search.Length() > 0;
+		int32 show = fShowMenu->FindMarkedIndex();
 
 		if (fSortMode == kSortByRepoName)
 			fAllPackages.SortItems(_CompareByRepo);
 		else
 			fAllPackages.SortItems(_CompareByPackage);
 
+		PackageItem* selected
+			= (PackageItem*)fListView->ItemAt(fListView->CurrentSelection());
 		for (int32 i = fListView->CountItems() - 1; i >= 0; i--)
 			fListView->RemoveItem(i);
 
@@ -2029,6 +2591,10 @@ private:
 		for (int32 i = 0; i < fAllPackages.CountItems(); i++) {
 			PackageItem* item = fAllPackages.ItemAt(i);
 			if (!showAll && item->Repo() != filterRepo)
+				continue;
+			if (show == kShowInstalledPackages && !item->Installed())
+				continue;
+			if (show == kShowUpdatablePackages && !item->HasUpdate())
 				continue;
 			if (hasSearch && item->PackageName().IFindFirst(search) < 0
 					&& item->ShortDescription().IFindFirst(search) < 0)
@@ -2040,10 +2606,20 @@ private:
 				shown++;
 			}
 		}
+		if (selected != NULL && fListView->HasItem(selected))
+			fListView->Select(fListView->IndexOf(selected));
 
-		fStatus->SetText(shown < matched
-			? TFInt2(kPackagesCountCapped, shown, matched).String()
-			: TFInt(kPackagesCount, matched).String());
+		// A running job's own status line stays until it finishes.
+		if (fOperationInProgress)
+			return;
+		BString status = shown < matched
+			? TFInt2(kPackagesCountCapped, shown, matched)
+			: TFInt(kPackagesCount, matched);
+		if (fUpdateCount > 0)
+			status << "  \xc2\xb7  " << TFInt(kUpdatesAvailable, fUpdateCount);
+		else if (fAllPackages.CountItems() > 0)
+			status << "  \xc2\xb7  " << T(kUpToDate);
+		fStatus->SetText(status.String());
 	}
 
 	static int _CompareByPackage(const PackageItem* a, const PackageItem* b)
@@ -2057,65 +2633,88 @@ private:
 		return cmp != 0 ? cmp : a->PackageName().ICompare(b->PackageName());
 	}
 
-	void _StartInstallJob(bool install, PackageItem* item)
+	PackageItem* _FindPackage(const BString& name) const
+	{
+		for (int32 i = 0; i < fAllPackages.CountItems(); i++) {
+			if (fAllPackages.ItemAt(i)->PackageName() == name)
+				return fAllPackages.ItemAt(i);
+		}
+		return NULL;
+	}
+
+	// One pkgman transaction for `names`; `label` names it in the status
+	// line (a package name, or "3 packages").
+	void _StartJob(JobKind kind, const BStringList& names, const BString& label)
 	{
 		fOperationInProgress = true;
 		PackageItem::sButtonsEnabled = false;
-		item->SetBusy(true, install);
+		fUpdateAllButton->SetEnabled(false);
+		for (int32 i = 0; i < names.CountStrings(); i++) {
+			PackageItem* item = _FindPackage(names.StringAt(i));
+			if (item != NULL)
+				item->SetBusy(true, kind);
+		}
 		fListView->Invalidate();
 
-		fStatus->SetText(TF(install ? kInstalling : kRemoving,
-			item->PackageName().String()).String());
+		fJobLabel = label;
+		StringKey key = kind == kJobInstall ? kInstalling
+			: (kind == kJobUninstall ? kRemoving : kUpdating);
+		fStatus->SetText(TF(key, label.String()).String());
 		// Commandeered as this run's live log (see kMsgInstallLog) until
 		// the user selects something else.
 		fDescriptionView->SetText("");
 
 		InstallJob* job = new InstallJob;
 		job->target = BMessenger(this);
-		job->name = item->PackageName();
-		job->install = install;
+		job->kind = kind;
+		job->names = names;
+		for (int32 i = 0; i < names.CountStrings(); i++) {
+			PackageItem* item = _FindPackage(names.StringAt(i));
+			job->versions.Add(item != NULL ? item->LatestVersion() : BString());
+			job->repoUrls.Add(item != NULL ? item->RepoUrl() : BString());
+		}
 		thread_id t = spawn_thread(InstallThreadFunc, "appmarket-install",
 			B_NORMAL_PRIORITY, job);
 		if (t >= 0) {
 			resume_thread(t);
 		} else {
 			delete job;
-			fOperationInProgress = false;
-			PackageItem::sButtonsEnabled = true;
-			item->SetBusy(false, install);
-			fListView->Invalidate();
+			for (int32 i = 0; i < names.CountStrings(); i++) {
+				PackageItem* item = _FindPackage(names.StringAt(i));
+				if (item != NULL)
+					item->SetBusy(false, kind);
+			}
+			_EndOperation();
 		}
 	}
 
 	void _HandleOpDone(BMessage* message)
 	{
-		BString name;
-		bool install = false, success = false;
-		message->FindString("name", &name);
-		message->FindBool("install", &install);
+		int32 kind = kJobInstall;
+		bool success = false;
+		message->FindInt32("kind", &kind);
 		message->FindBool("success", &success);
 
-		fOperationInProgress = false;
-		PackageItem::sButtonsEnabled = true;
-
-		// Looked up in fAllPackages, not fListView: the package being
-		// installed might have been filtered out of the visible list by
-		// the time its job finishes (the user switched the repo filter
-		// mid-install), but its busy/installed state still has to be
-		// cleared so the row is back to normal whenever it's shown again.
-		for (int32 i = 0; i < fAllPackages.CountItems(); i++) {
-			PackageItem* item = fAllPackages.ItemAt(i);
-			if (item->PackageName() == name) {
-				if (success)
-					item->SetInstalled(install);
-				item->SetBusy(false, install);
-				break;
-			}
+		// Looked up in fAllPackages, not fListView: a package might have been
+		// filtered out of the visible list by the time its job finishes, but
+		// its busy/installed state still has to be cleared.
+		BString name;
+		for (int32 i = 0; message->FindString("name", i, &name) == B_OK; i++) {
+			PackageItem* item = _FindPackage(name);
+			if (item == NULL)
+				continue;
+			if (success && kind != kJobUpdate)
+				item->SetInstalled(kind == kJobInstall);
+			item->SetBusy(false, (JobKind)kind);
 		}
-		fListView->Invalidate();
+		_EndOperation();
 
-		StringKey key = success ? (install ? kInstalledDone : kRemovedDone) : kFailed;
-		fStatus->SetText(TF(key, name.String()).String());
+		StringKey key = !success ? kFailed : (kind == kJobInstall ? kInstalledDone
+			: (kind == kJobUninstall ? kRemovedDone : kUpdatedDone));
+		fStatus->SetText(TF(key, fJobLabel.String()).String());
+
+		// Installed versions changed: re-read them (no pkgman refresh).
+		_StartStatusScan(false);
 	}
 
 	// Fills fIconQueue with every package just listed and starts fetching
@@ -2201,6 +2800,9 @@ private:
 	BMenuField* fFilterField;
 	BPopUpMenu* fSortMenu;
 	BMenuField* fSortField;
+	BPopUpMenu* fShowMenu;
+	BMenuField* fShowField;
+	BButton* fUpdateAllButton;
 	BTextControl* fSearchField;
 	BMenuBar* fMenuBar;
 	BMenu* fRemoveRepoMenu;
@@ -2211,8 +2813,13 @@ private:
 	SortMode fSortMode;
 
 	// True while some row's install/uninstall job is running -- see
-	// _StartInstallJob/_HandleOpDone and PackageItem::sButtonsEnabled.
+	// _StartJob/_HandleOpDone and PackageItem::sButtonsEnabled.
 	bool fOperationInProgress;
+	BString fJobLabel;
+	// Installed packages with a newer version in a repo.
+	int32 fUpdateCount;
+	// Whose text the description panel shows (see kMsgSelectionChanged).
+	PackageItem* fDescribedItem;
 
 	// Repos the user has added at runtime (see AddRepoWindow), persisted
 	// via SaveCustomRepos/LoadCustomRepos -- kRepos itself never changes.

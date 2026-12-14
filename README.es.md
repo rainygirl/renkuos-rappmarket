@@ -6,6 +6,10 @@ R AppMarket te permite explorar e instalar todas las apps de cada repositorio co
 
 ![R AppMarket](screenshot.png)
 
+## Actualizaciones
+
+Los paquetes instalados que tienen una versión más reciente en un repositorio se marcan con **actualización**, con ambas versiones bajo el nombre. **Mostrar: Actualizaciones** lista solo esos; el botón **Actualizar** de una fila actualiza ese paquete y **Actualizar todo** los actualiza todos con un solo `pkgman update`. Los repositorios se comprueban (`pkgman refresh`) al iniciar R AppMarket, y de nuevo con **Repositorios > Buscar actualizaciones**.
+
 ## Instalación
 
 Disponible para **arm64**, **x86_64** y **x86** de 32 bits (híbrido gcc2).
