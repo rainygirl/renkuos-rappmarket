@@ -802,7 +802,8 @@ fi
 #   - or a USB driver here names its vendor:product (vendor drivers such as
 #     asix88xxx list them; looked up with grep in the driver files).
 # Video (UVC webcams) is taken by usb_webcam.media_addon only when the media
-# server opens the camera: INFO. Hubs are skipped. "usb:<vid>:<pid>" lines in
+# server opens the camera: INFO. Devices an app drives itself through usb_raw
+# (054c:0279, the One-Seg tuner R One-Seg uses): INFO. Hubs are skipped. "usb:<vid>:<pid>" lines in
 # the keep list mark a device as known to be unused: INFO.
 # RENKU_DOCTOR_USB_FIXTURES names a directory whose file listusb-v holds the
 # output of `listusb -v` (tests).
@@ -950,7 +951,14 @@ if usb_out > "$T/usb"; then
 			continue	# a vendor driver names it
 		fi
 		nquiet=$((nquiet + 1))
-		if [ -n "$video" ]; then
+		# Devices an app drives itself through usb_raw, with no driver.
+		rawapp=
+		case "$id" in
+			054c:0279) rawapp="R One-Seg (the VAIO P's One-Seg TV tuner, Sony CXD9192)" ;;
+		esac
+		if [ -n "$rawapp" ]; then
+			info "$what: no driver takes it; $rawapp uses it directly through usb_raw"
+		elif [ -n "$video" ]; then
 			info "$what: a video device; $video takes it when the media server opens the camera (Cortex, CodyCam)"
 		elif kept "usb:$id"; then
 			info "$what: no driver takes it, known to be unused (usb:$id listed in $KEEP)"
