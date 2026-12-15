@@ -487,6 +487,45 @@ SignedRepoURL(const std::string& url)
 }
 
 
+// What R AppMarket cannot vouch for in a repository, shown as a warning
+// badge wherever repositories are listed and asked about before one is
+// turned on: kRepoUnsigned when it publishes no list this file can check
+// (see SignedRepoURL), kRepoPlainHttp when it is reached over plain http.
+// Our own repository over http still verifies (its signed list is always
+// fetched over https and the index pkgman cached is hashed against it).
+enum RepoTrustFlags { kRepoTrusted = 0, kRepoUnsigned = 1, kRepoPlainHttp = 2 };
+
+inline int
+RepoTrust(const std::string& url)
+{
+	int flags = kRepoTrusted;
+	if (SignedRepoURL(url).empty())
+		flags |= kRepoUnsigned;
+	if (Lower(Trim(url)).compare(0, 7, "http://") == 0)
+		flags |= kRepoPlainHttp;
+	return flags;
+}
+
+
+// Whether two repository URLs name the same repository: the scheme and the
+// host compared without case, trailing slashes ignored.
+inline bool
+SameRepoURL(const std::string& a, const std::string& b)
+{
+	std::string x = Trim(a), y = Trim(b);
+	while (x.size() > 1 && x[x.size() - 1] == '/')
+		x.erase(x.size() - 1);
+	while (y.size() > 1 && y[y.size() - 1] == '/')
+		y.erase(y.size() - 1);
+	size_t xPath = x.find('/', x.find("://") == std::string::npos ? 0 : x.find("://") + 3);
+	size_t yPath = y.find('/', y.find("://") == std::string::npos ? 0 : y.find("://") + 3);
+	std::string xHead = Lower(x.substr(0, xPath)), yHead = Lower(y.substr(0, yPath));
+	std::string xTail = xPath == std::string::npos ? std::string() : x.substr(xPath);
+	std::string yTail = yPath == std::string::npos ? std::string() : y.substr(yPath);
+	return xHead == yHead && xTail == yTail;
+}
+
+
 // --- pkgman's plan -----------------------------------------------------------
 //
 // Without -y, pkgman install/update/uninstall prints (src/bin/pkgman/

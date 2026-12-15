@@ -20,6 +20,7 @@
 #include <Invoker.h>
 #include <FindDirectory.h>
 #include <LayoutBuilder.h>
+#include <LayoutUtils.h>
 #include <ListItem.h>
 #include <ListView.h>
 #include <Locker.h>
@@ -146,19 +147,27 @@ static const char* kPackagesDir = "/boot/system/packages";
 // No separate display-name field: the repo's own hostname (see
 // HostFromURL below) is what's shown, so the displayed tag can never
 // drift from the URL that's actually being queried.
+//
+// `onByDefault` false: the repo is listed (under Repos, with its warning
+// badge) but not used until the user turns it on, which asks first (see
+// RepoWarning). Someone who already has it registered with pkgman -- an
+// earlier version of this app turned every repo on -- keeps it on (see
+// AppMarketWindow::_IsRepoOn).
 struct RepoDef {
 	const char* url;
 	const char* arch; // "arm64", "x86_64", or "x86"
+	bool onByDefault;
 };
 
 static const RepoDef kRepos[] = {
-	{ "https://pkgman.rainygirl.com/arm64", "arm64" },
-	{ "https://pkgman.rainygirl.com/x86_64", "x86_64" },
-	{ "https://pkgman.rainygirl.com/x86_gcc2", "x86" },
-	{ "https://spritzdepot.desktoponfire.com/repo/x86_64/current", "x86_64" },
-	{ "https://kiri.sen-labs.org/x86_64", "x86_64" },
-	{ "https://software.besly.de/repo64", "x86_64" },
-	{ "http://fatelk.com/repo_64", "x86_64" },
+	{ "https://pkgman.rainygirl.com/arm64", "arm64", true },
+	{ "https://pkgman.rainygirl.com/x86_64", "x86_64", true },
+	{ "https://pkgman.rainygirl.com/x86_gcc2", "x86", true },
+	{ "https://spritzdepot.desktoponfire.com/repo/x86_64/current", "x86_64", true },
+	{ "https://kiri.sen-labs.org/x86_64", "x86_64", true },
+	{ "https://software.besly.de/repo64", "x86_64", true },
+	// Plain http and unsigned: off unless the user turns it on.
+	{ "http://fatelk.com/repo_64", "x86_64", false },
 };
 static const int32 kRepoCount = sizeof(kRepos) / sizeof(kRepos[0]);
 
@@ -190,6 +199,24 @@ HostFromURL(const char* url)
 	while (*end != '\0' && *end != '/' && *end != ':')
 		end++;
 	return BString(host, (int32)(end - host));
+}
+
+// The warning badge text for a repo R AppMarket cannot vouch for (see
+// safeops::RepoTrust): "unsigned · http", "unsigned" or "http"; empty for
+// a repo whose signature it checks.
+static BString
+RepoWarning(const char* url)
+{
+	int trust = safeops::RepoTrust(url);
+	BString text;
+	if ((trust & safeops::kRepoUnsigned) != 0)
+		text << T(kRepoBadgeUnsigned);
+	if ((trust & safeops::kRepoPlainHttp) != 0) {
+		if (text.Length() > 0)
+			text << " \xc2\xb7 ";
+		text << "http";
+	}
+	return text;
 }
 
 // Haiku has no fat/universal binaries -- a given build of this app only
@@ -232,6 +259,9 @@ static const uint32 kMsgIconDone = 'RIcn';
 static const uint32 kMsgShowAddRepo = 'RAdS';
 static const uint32 kMsgAddRepo = 'RAdd';
 static const uint32 kMsgRemoveRepo = 'RRmv';
+static const uint32 kMsgToggleRepo = 'RTgl';
+static const uint32 kMsgToggleRepoConfirm = 'RTgC';
+static const uint32 kMsgAddRepoTrusted = 'RAdT';
 static const uint32 kMsgInstallLog = 'RInL';
 static const uint32 kMsgStatusDone = 'RStD';
 static const uint32 kMsgUpdateAll = 'RUpA';
@@ -404,6 +434,103 @@ MakeColor(uint8 red, uint8 green, uint8 blue)
 }
 
 
+// The red warning pill RepoWarning's text is drawn in (package rows, the
+// repo filter, the Repos menu), in `font` scaled down a little. Measured
+// with WarningBadgeWidth first, so what is drawn beside it can make room.
+static void
+WarningBadgeFont(const BFont& font, BFont* badgeFont)
+{
+	*badgeFont = font;
+	badgeFont->SetSize(font.Size() * 0.8f);
+}
+
+static float
+WarningBadgeWidth(const BFont& font, const BString& text)
+{
+	if (text.Length() == 0)
+		return 0.0f;
+	BFont badgeFont;
+	WarningBadgeFont(font, &badgeFont);
+	return ceilf(badgeFont.StringWidth(text.String())) + Px(12);
+}
+
+// Draws the pill with its left edge at `left`, centered on `centerY`;
+// leaves the view's font and colors as they were.
+static void
+DrawWarningBadge(BView* view, const BFont& font, const BString& text, float left,
+	float centerY)
+{
+	if (text.Length() == 0)
+		return;
+	BFont oldFont;
+	view->GetFont(&oldFont);
+	rgb_color oldHigh = view->HighColor();
+	rgb_color oldLow = view->LowColor();
+
+	BFont badgeFont;
+	WarningBadgeFont(font, &badgeFont);
+	font_height fh;
+	badgeFont.GetHeight(&fh);
+	float height = ceilf(fh.ascent + fh.descent) + Px(4);
+	BRect rect(left, centerY - height / 2.0f, left + WarningBadgeWidth(font, text),
+		centerY + height / 2.0f);
+	rgb_color fill = MakeColor(198, 40, 40);
+	view->SetHighColor(fill);
+	view->FillRoundRect(rect, height / 2.0f, height / 2.0f);
+	view->SetFont(&badgeFont);
+	view->SetHighColor(MakeColor(255, 255, 255));
+	view->SetLowColor(fill);
+	view->DrawString(text.String(), BPoint(rect.left + Px(6),
+		rect.top + (height - (fh.ascent + fh.descent)) / 2.0f + fh.ascent));
+
+	view->SetFont(&oldFont);
+	view->SetHighColor(oldHigh);
+	view->SetLowColor(oldLow);
+}
+
+// A menu item for a repo: its host, then RepoWarning's pill when it has
+// one. Label() stays the bare host, which is what the repo filter matches
+// rows against.
+class RepoMenuItem : public BMenuItem {
+public:
+	RepoMenuItem(const char* host, const char* url, BMessage* message)
+		:
+		BMenuItem(host, message),
+		fWarning(RepoWarning(url))
+	{
+	}
+
+protected:
+	void GetContentSize(float* width, float* height)
+	{
+		BMenuItem::GetContentSize(width, height);
+		if (fWarning.Length() > 0 && Menu() != NULL) {
+			BFont font;
+			Menu()->GetFont(&font);
+			*width += Px(8) + WarningBadgeWidth(font, fWarning);
+		}
+	}
+
+	void DrawContent()
+	{
+		BMenuItem::DrawContent();
+		BMenu* menu = Menu();
+		if (fWarning.Length() == 0 || menu == NULL)
+			return;
+		BFont font;
+		menu->GetFont(&font);
+		font_height fh;
+		font.GetHeight(&fh);
+		BPoint where = ContentLocation();
+		float left = where.x + font.StringWidth(Label()) + Px(8);
+		DrawWarningBadge(menu, font, fWarning, left,
+			where.y + (fh.ascent + fh.descent) / 2.0f);
+	}
+
+private:
+	BString fWarning;
+};
+
 // How wide the "Repo" column is drawn. Package names never overlap it,
 // regardless of how the BListView itself is resized -- this is a fixed
 // two-column layout, not something that reflows.
@@ -463,6 +590,7 @@ public:
 		fName(name),
 		fRepo(repo),
 		fRepoUrl(repoUrl),
+		fRepoWarning(RepoWarning(repoUrl.String())),
 		fShortDesc(shortDesc),
 		fFullDesc(fullDesc),
 		fRevertHome(false),
@@ -612,12 +740,22 @@ public:
 		owner->SetFont(&smallFont);
 		owner->SetHighColor(textColor);
 		owner->SetLowColor(background);
+		// A repo R AppMarket cannot vouch for gets its warning pill under
+		// the host (see RepoWarning), the two centered together.
 		BString repoText(fRepo);
 		owner->TruncateString(&repoText, B_TRUNCATE_END,
 			kRepoColumnWidth - Px(8));
+		float repoTextHeight = sfh.ascent + sfh.descent;
+		float blockHeight = repoTextHeight;
+		if (fRepoWarning.Length() > 0)
+			blockHeight += Px(4) + repoTextHeight;
 		float repoBaseline = frame.top
-			+ (frame.Height() - (sfh.ascent + sfh.descent)) / 2.0f + sfh.ascent;
+			+ (frame.Height() - blockHeight) / 2.0f + sfh.ascent;
 		owner->DrawString(repoText.String(), BPoint(frame.left + Px(6), repoBaseline));
+		if (fRepoWarning.Length() > 0) {
+			DrawWarningBadge(owner, smallFont, fRepoWarning, frame.left + Px(6),
+				repoBaseline + sfh.descent + Px(4) + repoTextHeight / 2.0f);
+		}
 		owner->SetFont(&font);
 
 		rgb_color ruleColor = tint_color(background, B_DARKEN_1_TINT);
@@ -847,6 +985,7 @@ private:
 	BString fName;
 	BString fRepo;
 	BString fRepoUrl;
+	BString fRepoWarning;
 	BString fShortDesc;
 	BString fFullDesc;
 	BString fInstalledVersion;
@@ -984,8 +1123,12 @@ CustomReposSettingsPath()
 	return BString(path.Path());
 }
 
+// The user's on/off choice for a built-in repo (see RepoDef::onByDefault),
+// by its kRepos URL. Kept in the same file, as "on"/"off" URL strings.
+typedef std::map<BString, bool> RepoChoiceMap;
+
 static void
-LoadCustomRepos(PtrList<BString, true>* repos)
+LoadCustomRepos(PtrList<BString, true>* repos, RepoChoiceMap* choices)
 {
 	BString path = CustomReposSettingsPath();
 	if (path.Length() == 0)
@@ -1002,10 +1145,14 @@ LoadCustomRepos(PtrList<BString, true>* repos)
 	BString url;
 	for (int32 i = 0; stored.FindString("url", i, &url) == B_OK; i++)
 		repos->AddItem(new BString(url));
+	for (int32 i = 0; stored.FindString("on", i, &url) == B_OK; i++)
+		(*choices)[url] = true;
+	for (int32 i = 0; stored.FindString("off", i, &url) == B_OK; i++)
+		(*choices)[url] = false;
 }
 
 static void
-SaveCustomRepos(const PtrList<BString, true>& repos)
+SaveCustomRepos(const PtrList<BString, true>& repos, const RepoChoiceMap& choices)
 {
 	BString path = CustomReposSettingsPath();
 	if (path.Length() == 0)
@@ -1014,6 +1161,8 @@ SaveCustomRepos(const PtrList<BString, true>& repos)
 	BMessage stored;
 	for (int32 i = 0; i < repos.CountItems(); i++)
 		stored.AddString("url", *repos.ItemAt(i));
+	for (RepoChoiceMap::const_iterator it = choices.begin(); it != choices.end(); ++it)
+		stored.AddString(it->second ? "on" : "off", it->first);
 
 	BFile file(path.String(), B_WRITE_ONLY | B_CREATE_FILE | B_ERASE_FILE);
 	if (file.InitCheck() == B_OK)
@@ -1027,6 +1176,9 @@ struct RefreshJob {
 	// plus whatever custom repos the user has added, so the thread itself
 	// never has to know about either source.
 	PtrList<BString, true>* repoUrls;
+	// Repos the user has just turned off: dropped from pkgman first, so
+	// an install no longer pulls anything from them either.
+	BStringList dropUrls;
 };
 
 // Builds the same two texts FetchPackageInfo pulls out of `pkgman info`:
@@ -1336,10 +1488,12 @@ struct SignedRepo {
 };
 
 
-// The pkgman.rainygirl.com repositories pkgman knows: read from its settings
-// files, as verify-repo.sh does ("baseurl=", or "url=" in the old format).
+// Every repository pkgman is configured with, by its name (its settings
+// file) and URL: read from its settings files, as verify-repo.sh does
+// ("baseurl=", or "url=" in the old format). No pkgman run: quick enough
+// for the window thread.
 static void
-FindSignedRepos(std::vector<SignedRepo>* repos)
+FindPkgmanRepos(std::vector<SignedRepo>* repos)
 {
 	BDirectory dir(kRepoSettingsDir);
 	if (dir.InitCheck() != B_OK)
@@ -1364,10 +1518,39 @@ FindSignedRepos(std::vector<SignedRepo>* repos)
 		}
 		SignedRepo repo;
 		repo.name = path.Leaf();
-		repo.url = safeops::SignedRepoURL(baseURL.empty() ? oldURL : baseURL);
+		repo.url = baseURL.empty() ? oldURL : baseURL;
 		if (!repo.url.empty())
 			repos->push_back(repo);
 	}
+}
+
+
+// The pkgman.rainygirl.com repositories pkgman knows, url as
+// safeops::SignedRepoURL gives it.
+static void
+FindSignedRepos(std::vector<SignedRepo>* repos)
+{
+	std::vector<SignedRepo> all;
+	FindPkgmanRepos(&all);
+	for (size_t i = 0; i < all.size(); i++) {
+		all[i].url = safeops::SignedRepoURL(all[i].url);
+		if (!all[i].url.empty())
+			repos->push_back(all[i]);
+	}
+}
+
+
+// pkgman's name for the repository at `url`; empty when it has none.
+static BString
+PkgmanRepoName(const BString& url)
+{
+	std::vector<SignedRepo> all;
+	FindPkgmanRepos(&all);
+	for (size_t i = 0; i < all.size(); i++) {
+		if (safeops::SameRepoURL(all[i].url, url.String()))
+			return all[i].name;
+	}
+	return BString();
 }
 
 
@@ -3405,6 +3588,16 @@ RefreshThreadFunc(void* data)
 	// repository if it failed, else the first that did.
 	int failedStatus = 0;
 	BString failedUrl;
+	// drop-repo asks for confirmation like add-repo does (see
+	// InstallThreadFunc's own drop-repo).
+	for (int32 i = 0; i < job->dropUrls.CountStrings(); i++) {
+		BString name = PkgmanRepoName(job->dropUrls.StringAt(i));
+		if (name.Length() == 0)
+			continue;
+		BString dropCmd("echo yes | pkgman drop-repo ");
+		dropCmd << ShellQuote(name) << " >/dev/null 2>&1";
+		RunCaptured(dropCmd.String());
+	}
 	for (int32 i = 0; i < job->repoUrls->CountItems(); i++) {
 		const BString& url = *job->repoUrls->ItemAt(i);
 
@@ -3982,13 +4175,119 @@ struct RevertTarget {
 	bool home;
 };
 
+// A one-line status text that fits whatever width the window gives it:
+// cut short with an ellipsis when it does not fit, the whole text then in
+// its tooltip (with SetDetail's text, when there is one, under it). A
+// BStringView asks for its text's full width instead, and at a small
+// window size the layout clips it mid-word.
+class StatusTextView : public BView {
+public:
+	StatusTextView(const char* name, const char* text)
+		:
+		BView(name, B_WILL_DRAW | B_FRAME_EVENTS | B_FULL_UPDATE_ON_RESIZE),
+		fText(text)
+	{
+		SetViewUIColor(B_PANEL_BACKGROUND_COLOR);
+		SetLowUIColor(B_PANEL_BACKGROUND_COLOR);
+		SetHighUIColor(B_PANEL_TEXT_COLOR);
+	}
+
+	const char* Text() const { return fText.String(); }
+
+	void SetText(const char* text)
+	{
+		if (fText == text)
+			return;
+		fText = text;
+		InvalidateLayout();
+		_UpdateToolTip();
+		Invalidate();
+	}
+
+	void SetDetail(const char* detail)
+	{
+		fDetail = detail != NULL ? detail : "";
+		_UpdateToolTip();
+	}
+
+	BSize MinSize()
+	{
+		return BLayoutUtils::ComposeSize(ExplicitMinSize(),
+			BSize(Px(60), _LineHeight()));
+	}
+
+	BSize MaxSize()
+	{
+		return BLayoutUtils::ComposeSize(ExplicitMaxSize(),
+			BSize(B_SIZE_UNLIMITED, _LineHeight()));
+	}
+
+	BSize PreferredSize()
+	{
+		BFont font;
+		GetFont(&font);
+		return BLayoutUtils::ComposeSize(ExplicitPreferredSize(),
+			BSize(ceilf(font.StringWidth(fText.String())) + Px(2), _LineHeight()));
+	}
+
+	void FrameResized(float width, float height)
+	{
+		BView::FrameResized(width, height);
+		_UpdateToolTip();
+	}
+
+	void Draw(BRect updateRect)
+	{
+		BFont font;
+		GetFont(&font);
+		font_height fh;
+		font.GetHeight(&fh);
+		BString shown(fText);
+		font.TruncateString(&shown, B_TRUNCATE_END, Bounds().Width());
+		float baseline = floorf((Bounds().Height() - (fh.ascent + fh.descent)) / 2.0f
+			+ fh.ascent);
+		DrawString(shown.String(), BPoint(0, baseline));
+	}
+
+private:
+	float _LineHeight()
+	{
+		BFont font;
+		GetFont(&font);
+		font_height fh;
+		font.GetHeight(&fh);
+		return ceilf(fh.ascent + fh.descent + fh.leading);
+	}
+
+	void _UpdateToolTip()
+	{
+		BFont font;
+		GetFont(&font);
+		bool cut = font.StringWidth(fText.String()) > Bounds().Width();
+		BString tip;
+		if (cut)
+			tip << fText;
+		if (fDetail.Length() > 0) {
+			if (tip.Length() > 0)
+				tip << "\n";
+			tip << fDetail;
+		}
+		SetToolTip(tip.Length() > 0 ? tip.String() : NULL);
+	}
+
+	BString fText;
+	BString fDetail;
+};
+
 class AppMarketWindow : public BWindow {
 public:
 	AppMarketWindow()
 		:
 		BWindow(BRect(100, 100, 100 + Px(800), 100 + Px(660)), T(kWindowTitle),
 			B_TITLED_WINDOW,
-			B_ASYNCHRONOUS_CONTROLS),
+			// The layout's minimum is the window's: smaller, the search
+			// field and the buttons were cut off at the right edge.
+			B_ASYNCHRONOUS_CONTROLS | B_AUTO_UPDATE_SIZE_LIMITS),
 		fAllPackages(20),
 		fSortMode(kSortByPackage),
 		fOperationInProgress(false),
@@ -4002,6 +4301,8 @@ public:
 		fListView->SetSelectionMessage(new BMessage(kMsgSelectionChanged));
 		BScrollView* scroll = new BScrollView("scroll", fListView,
 			0, false, true);
+		// At the window's smallest, still about three rows.
+		scroll->SetExplicitMinSize(BSize(B_SIZE_UNSET, Px(140)));
 
 		fFilterMenu = new BPopUpMenu(T(kFilterAllRepos));
 		fFilterMenu->AddItem(new BMenuItem(T(kFilterAllRepos),
@@ -4064,6 +4365,11 @@ public:
 		// removed (see IsBuiltinRepoURL).
 		fRemoveRepoMenu = new BMenu(T(kMenuRemoveRepo));
 		repoMenu->AddItem(fRemoveRepoMenu);
+		// Then this architecture's built-in repos, each checked when it is
+		// on (see _RebuildRepoToggles).
+		repoMenu->AddSeparatorItem();
+		fRepoMenu = repoMenu;
+		fRepoToggleStart = repoMenu->CountItems();
 		fMenuBar->AddItem(repoMenu);
 
 		// Filled from bundles.txt on every refresh (see LoadBundles).
@@ -4071,8 +4377,10 @@ public:
 		fMenuBar->AddItem(fBundlesMenu);
 		_RebuildBundlesMenu();
 
-		LoadCustomRepos(&fCustomRepos);
+		LoadCustomRepos(&fCustomRepos, &fRepoChoices);
+		_AdoptRegisteredRepos();
 		_RebuildRemoveRepoMenu();
+		_RebuildRepoToggles();
 
 		fDescriptionView = new BTextView("description");
 		fDescriptionView->MakeEditable(false);
@@ -4113,12 +4421,12 @@ public:
 		detailPanel->SetExplicitMinSize(BSize(kDetailPanelWidth, Px(100)));
 		detailPanel->SetExplicitMaxSize(BSize(kDetailPanelWidth, Px(220)));
 
-		fStatus = new BStringView("status", T(kLoading));
-		fStatus->SetExplicitMinSize(BSize(Px(200), B_SIZE_UNSET));
-
-		// Whether pkgman.rainygirl.com's repositories verified (see
-		// VerifySignedRepos); empty until checked, or with none configured.
-		fSignatureView = new BStringView("signature", "");
+		// Two lines left of the buttons, each cut short to fit (see
+		// StatusTextView): the window's status, and whether
+		// pkgman.rainygirl.com's repositories verified (see
+		// VerifySignedRepos; empty until checked, or with none configured).
+		fStatus = new StatusTextView("status", T(kLoading));
+		fSignatureView = new StatusTextView("signature", "");
 
 		fUpdateAllButton = new BButton("update-all", TFInt(kUpdateAll, 0).String(),
 			new BMessage(kMsgUpdateAll));
@@ -4153,9 +4461,10 @@ public:
 					.Add(descScroll, 1)
 				.End()
 				.AddGroup(B_HORIZONTAL, 10)
-					.Add(fStatus)
-					.AddGlue()
-					.Add(fSignatureView)
+					.AddGroup(B_VERTICAL, 0, 1)
+						.Add(fStatus)
+						.Add(fSignatureView)
+					.End()
 					.Add(fRevertButton)
 					.Add(fUpdateAllButton)
 				.End()
@@ -4477,6 +4786,29 @@ public:
 				_HandleRemoveRepo(message);
 				break;
 
+			case kMsgToggleRepo:
+				_HandleToggleRepo(message);
+				break;
+
+			case kMsgToggleRepoConfirm:
+			{
+				int32 which = -1, index = -1;
+				message->FindInt32("which", &which);
+				message->FindInt32("index", &index);
+				if (which == 1 && index >= 0 && index < kRepoCount)
+					_SetRepoOn(index, true);
+				break;
+			}
+
+			case kMsgAddRepoTrusted:
+			{
+				int32 which = -1;
+				message->FindInt32("which", &which);
+				if (which == 1)
+					_AddCustomRepo(message);
+				break;
+			}
+
 			default:
 				BWindow::MessageReceived(message);
 		}
@@ -4490,7 +4822,7 @@ private:
 		PtrList<BString, true>* urls = new PtrList<BString, true>(8);
 		const char* arch = CurrentArch();
 		for (int32 i = 0; i < kRepoCount; i++) {
-			if (strcmp(kRepos[i].arch, arch) == 0)
+			if (strcmp(kRepos[i].arch, arch) == 0 && _IsRepoOn(i))
 				urls->AddItem(new BString(kRepos[i].url));
 		}
 		for (int32 i = 0; i < fCustomRepos.CountItems(); i++)
@@ -4499,6 +4831,8 @@ private:
 		RefreshJob* job = new RefreshJob;
 		job->target = BMessenger(this);
 		job->repoUrls = urls;
+		job->dropUrls = fDropUrls;
+		fDropUrls.MakeEmpty();
 		thread_id t = spawn_thread(RefreshThreadFunc, "appmarket-refresh",
 			B_NORMAL_PRIORITY, job);
 		if (t >= 0) {
@@ -4526,10 +4860,144 @@ private:
 				return;
 		}
 
+		// A repo R AppMarket cannot vouch for is only added once the user
+		// says so (kMsgAddRepoTrusted).
+		BMessage* reply = new BMessage(kMsgAddRepoTrusted);
+		reply->AddString("url", url);
+		if (_ConfirmUntrustedRepo(url, reply))
+			return;
+		_AddCustomRepo(reply);
+		delete reply;
+	}
+
+	void _AddCustomRepo(BMessage* message)
+	{
+		BString url;
+		if (message->FindString("url", &url) != B_OK || url.Length() == 0)
+			return;
+		for (int32 i = 0; i < fCustomRepos.CountItems(); i++) {
+			if (fCustomRepos.ItemAt(i)->ICompare(url) == 0)
+				return;
+		}
 		fCustomRepos.AddItem(new BString(url));
-		SaveCustomRepos(fCustomRepos);
+		SaveCustomRepos(fCustomRepos, fRepoChoices);
 		_RebuildRemoveRepoMenu();
 		_Refresh();
+	}
+
+	// For a repo with a RepoWarning: asks whether to use it anyway,
+	// asynchronously -- `reply` comes back with "which" 1 when the user
+	// says yes -- and returns true. Returns false, `reply` untouched (the
+	// caller still owns it), for a repo that needs no asking.
+	bool _ConfirmUntrustedRepo(const BString& url, BMessage* reply)
+	{
+		int trust = safeops::RepoTrust(url.String());
+		if (trust == safeops::kRepoTrusted)
+			return false;
+		BString host = HostFromURL(url.String());
+		BString text;
+		if ((trust & safeops::kRepoUnsigned) != 0)
+			text << TF(kRepoWarnUnsigned, host.String());
+		if ((trust & safeops::kRepoPlainHttp) != 0) {
+			if (text.Length() > 0)
+				text << "\n\n";
+			text << TF(kRepoWarnHttp, host.String());
+		}
+		text << "\n\n" << url << "\n\n" << T(kRepoUseAnyway);
+		BAlert* alert = new BAlert(T(kWindowTitle), text.String(), T(kCancelButton),
+			T(kRepoUseButton), NULL, B_WIDTH_AS_USUAL, B_WARNING_ALERT);
+		alert->SetShortcut(0, B_ESCAPE);
+		alert->Go(new BInvoker(reply, this));
+		return true;
+	}
+
+	// Whether built-in repo kRepos[index] is used: the user's choice, else
+	// RepoDef::onByDefault.
+	bool _IsRepoOn(int32 index) const
+	{
+		RepoChoiceMap::const_iterator found = fRepoChoices.find(kRepos[index].url);
+		return found != fRepoChoices.end() ? found->second : kRepos[index].onByDefault;
+	}
+
+	// A built-in repo that is off by default but already registered with
+	// pkgman -- an earlier version turned every repo on -- stays on for
+	// this user (recorded, so it does not depend on pkgman from now on).
+	void _AdoptRegisteredRepos()
+	{
+		std::vector<SignedRepo> registered;
+		bool read = false;
+		bool changed = false;
+		const char* arch = CurrentArch();
+		for (int32 i = 0; i < kRepoCount; i++) {
+			if (kRepos[i].onByDefault || strcmp(kRepos[i].arch, arch) != 0
+					|| fRepoChoices.find(kRepos[i].url) != fRepoChoices.end())
+				continue;
+			if (!read) {
+				FindPkgmanRepos(&registered);
+				read = true;
+			}
+			for (size_t j = 0; j < registered.size(); j++) {
+				if (safeops::SameRepoURL(registered[j].url, kRepos[i].url)) {
+					fRepoChoices[kRepos[i].url] = true;
+					changed = true;
+					break;
+				}
+			}
+		}
+		if (changed)
+			SaveCustomRepos(fCustomRepos, fRepoChoices);
+	}
+
+	void _SetRepoOn(int32 index, bool on)
+	{
+		fRepoChoices[kRepos[index].url] = on;
+		SaveCustomRepos(fCustomRepos, fRepoChoices);
+		// Off: dropped from pkgman too (by the next refresh), so nothing
+		// is installed from it behind the list's back.
+		if (!on)
+			fDropUrls.Add(kRepos[index].url);
+		_RebuildRepoToggles();
+		_Refresh();
+	}
+
+	// Turning a repo on asks first when it has a RepoWarning; off does not.
+	void _HandleToggleRepo(BMessage* message)
+	{
+		int32 index = -1;
+		if (message->FindInt32("index", &index) != B_OK || index < 0
+				|| index >= kRepoCount)
+			return;
+		if (_IsRepoOn(index)) {
+			_SetRepoOn(index, false);
+			return;
+		}
+		BMessage* reply = new BMessage(kMsgToggleRepoConfirm);
+		reply->AddInt32("index", index);
+		if (_ConfirmUntrustedRepo(kRepos[index].url, reply))
+			return;
+		delete reply;
+		_SetRepoOn(index, true);
+	}
+
+	// The checkable built-in repos at the end of the Repos menu.
+	void _RebuildRepoToggles()
+	{
+		if (fRepoMenu->CountItems() > fRepoToggleStart) {
+			fRepoMenu->RemoveItems(fRepoToggleStart,
+				fRepoMenu->CountItems() - fRepoToggleStart, true);
+		}
+		const char* arch = CurrentArch();
+		for (int32 i = 0; i < kRepoCount; i++) {
+			if (strcmp(kRepos[i].arch, arch) != 0)
+				continue;
+			BMessage* msg = new BMessage(kMsgToggleRepo);
+			msg->AddInt32("index", i);
+			RepoMenuItem* item = new RepoMenuItem(HostFromURL(kRepos[i].url).String(),
+				kRepos[i].url, msg);
+			item->SetMarked(_IsRepoOn(i));
+			fRepoMenu->AddItem(item);
+			item->SetTarget(this);
+		}
 	}
 
 	void _HandleRemoveRepo(BMessage* message)
@@ -4548,7 +5016,7 @@ private:
 				break;
 			}
 		}
-		SaveCustomRepos(fCustomRepos);
+		SaveCustomRepos(fCustomRepos, fRepoChoices);
 		_RebuildRemoveRepoMenu();
 		_Refresh();
 	}
@@ -4571,7 +5039,7 @@ private:
 			const BString& url = *fCustomRepos.ItemAt(i);
 			BMessage* msg = new BMessage(kMsgRemoveRepo);
 			msg->AddString("url", url);
-			BMenuItem* item = new BMenuItem(url.String(), msg);
+			BMenuItem* item = new RepoMenuItem(url.String(), url.String(), msg);
 			fRemoveRepoMenu->AddItem(item);
 			item->SetTarget(this);
 		}
@@ -4756,7 +5224,7 @@ private:
 			return;
 		if (state == kSignatureNone) {
 			fSignatureView->SetText("");
-			fSignatureView->SetToolTip((const char*)NULL);
+			fSignatureView->SetDetail(NULL);
 			return;
 		}
 		bool verified = state == kSignatureVerified;
@@ -4778,7 +5246,7 @@ private:
 				detail << "\n";
 			detail << reason;
 		}
-		fSignatureView->SetToolTip(detail.Length() > 0 ? detail.String() : NULL);
+		fSignatureView->SetDetail(detail.Length() > 0 ? detail.String() : NULL);
 		fSignatureView->Invalidate();
 	}
 
@@ -4915,7 +5383,8 @@ private:
 			}
 			if (!found) {
 				seen.AddItem(new BString(repo));
-				BMenuItem* item = new BMenuItem(repo.String(),
+				BMenuItem* item = new RepoMenuItem(repo.String(),
+					fAllPackages.ItemAt(i)->RepoUrl().String(),
 					new BMessage(kMsgFilterChanged));
 				fFilterMenu->AddItem(item);
 				item->SetTarget(this);
@@ -5378,10 +5847,13 @@ private:
 	BTextControl* fSearchField;
 	BMenuBar* fMenuBar;
 	BMenu* fRemoveRepoMenu;
+	BMenu* fRepoMenu;
+	// Where _RebuildRepoToggles' items start in fRepoMenu.
+	int32 fRepoToggleStart;
 	BMenu* fBundlesMenu;
 	BTextView* fDescriptionView;
-	BStringView* fStatus;
-	BStringView* fSignatureView;
+	StatusTextView* fStatus;
+	StatusTextView* fSignatureView;
 
 	PtrList<PackageItem, true> fAllPackages;
 	SortMode fSortMode;
@@ -5419,6 +5891,10 @@ private:
 	// Repos the user has added at runtime (see AddRepoWindow), persisted
 	// via SaveCustomRepos/LoadCustomRepos -- kRepos itself never changes.
 	PtrList<BString, true> fCustomRepos;
+	// The user's on/off choices for built-in repos (see _IsRepoOn), and
+	// those just turned off, for the next refresh to drop from pkgman.
+	RepoChoiceMap fRepoChoices;
+	BStringList fDropUrls;
 
 	// Background icon prefetch (see _QueueIconFetches/_PumpIconQueue).
 	// fIconQueue holds borrowed pointers only -- fAllPackages above is
