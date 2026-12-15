@@ -9,18 +9,25 @@
 #
 # For every repository of this site that pkgman knows (settings in
 # /boot/system/settings/package-repositories), it downloads SHA256SUMS and
-# SHA256SUMS.sig, checks the Ed25519 signature with the public key written
-# below, then compares with that list:
+# SHA256SUMS.sig, checks the Ed25519 signature with one of the two public
+# keys written below (the signing key, or the backup key that takes over if
+# the first is ever lost or retired; it says which one verified), then
+# compares with that list:
 #   - the repository index pkgman cached (after `pkgman refresh`),
 #   - every installed package (/boot/system/packages, ~/config/packages)
 #     that came from it.
 # Only openssl and the shell are used: every image has them.
 #
-# The key's SHA-256 fingerprint (of its DER form) is also published in the
-# R AppMarket README on GitHub; compare it with what this prints.
+# The keys' SHA-256 fingerprints (of their DER form) are also published in
+# the R AppMarket README on GitHub; compare them with what this prints.
 SITE=https://pkgman.rainygirl.com
+# signing key, fingerprint 1d8a1481ca875e51...
 PUBKEY='-----BEGIN PUBLIC KEY-----
 MCowBQYDK2VwAyEADZT5/zWLDTgN26iS2NQxrKFwPfXLCtfKf3vCwnbKFis=
+-----END PUBLIC KEY-----'
+# backup key, fingerprint 6067a46eeae3cbea...
+PUBKEY_BACKUP='-----BEGIN PUBLIC KEY-----
+MCowBQYDK2VwAyEAcI/psrO8bDFOZ+Q3eXLRfKY9HA6wqcC3i4uoCo1mPFc=
 -----END PUBLIC KEY-----'
 QUIET=no
 [ "${1:-}" = "--quiet" ] && QUIET=yes
@@ -33,7 +40,10 @@ command -v openssl >/dev/null 2>&1 || { echo "openssl not found"; exit 2; }
 T=$(mktemp -d /tmp/verify-repo.XXXXXX 2>/dev/null || { mkdir -p /tmp/verify-repo.$$ && echo /tmp/verify-repo.$$; })
 trap 'rm -rf "$T"' EXIT
 printf '%s\n' "$PUBKEY" > "$T/pub.pem"
-say "signing key: $(openssl pkey -pubin -in "$T/pub.pem" -outform DER | openssl dgst -sha256 -r | { read -r h _; echo "$h"; })"
+printf '%s\n' "$PUBKEY_BACKUP" > "$T/pub-backup.pem"
+fpr() { openssl pkey -pubin -in "$1" -outform DER | openssl dgst -sha256 -r | { read -r h _; echo "$h"; }; }
+say "signing key: $(fpr "$T/pub.pem")"
+say "backup key:  $(fpr "$T/pub-backup.pem")"
 
 # GET over openssl (no curl on minimal images); body only, 200 or nothing
 get() {	# url out-file
@@ -70,10 +80,13 @@ for cfg in /boot/system/settings/package-repositories/*; do
 		bad "$repo: cannot download SHA256SUMS / SHA256SUMS.sig"; continue
 	fi
 	openssl base64 -d -A -in "$T/sig.b64" -out "$T/sig.bin" 2>/dev/null
-	if ! openssl pkeyutl -verify -pubin -inkey "$T/pub.pem" -rawin -in "$T/sums" -sigfile "$T/sig.bin" >/dev/null 2>&1; then
-		bad "$repo: SHA256SUMS is NOT signed by the key above"; continue
+	if openssl pkeyutl -verify -pubin -inkey "$T/pub.pem" -rawin -in "$T/sums" -sigfile "$T/sig.bin" >/dev/null 2>&1; then
+		say "ok    signature (signing key)"
+	elif openssl pkeyutl -verify -pubin -inkey "$T/pub-backup.pem" -rawin -in "$T/sums" -sigfile "$T/sig.bin" >/dev/null 2>&1; then
+		say "ok    signature (backup key)"
+	else
+		bad "$repo: SHA256SUMS is NOT signed by either key above"; continue
 	fi
-	say "ok    signature"
 	# A package path may be listed more than once (an earlier published
 	# copy of the same name): an installed file passes if it matches any.
 	good=" "; seen=" "; n=0
