@@ -106,6 +106,71 @@ TestSignature(const std::string& dir)
 			"1d8a1481ca875e514d02c9ee36f1e95c3dadaa82e7505eef8aaae8208ce2b323") == 0,
 		"embedded key fingerprint 1d8a1481...b323");
 
+	// Both trusted keys: the live list verifies with the first.
+	int usedKey = -2;
+	Check(VerifySumsWithKeys(sumsPath, sigPath, kTrustedKeys, kTrustedKeyCount, work,
+			&sums, &usedKey) == kSignatureOK && usedKey == 0 && !sums.empty(),
+		"live SHA256SUMS: verifies with the trusted keys, the first one");
+
+	WriteFile(work + "/backup.pem", kBackupSigningKeyPEM);
+	fingerprint = Run("openssl pkey -pubin -in " + Quote(work + "/backup.pem")
+		+ " -outform DER | openssl dgst -sha256 -r");
+	Check(fingerprint.find(
+			"6067a46eeae3cbeaed0d7dabbe75e1da342870f3f795d98b7f8c62fe76523c7a") == 0,
+		"backup key fingerprint 6067a46e...3c7a");
+
+	RemoveTree(work);
+}
+
+
+// A list signed with a throwaway key: accepted when that key is one of the
+// keys given (in second place, as the backup is), refused with the real
+// trusted keys.
+static void
+TestBackupKey()
+{
+	std::string work = MakeTempDir();
+	std::string secret = work + "/throwaway.pem";
+	Run("openssl genpkey -algorithm ed25519 -out " + Quote(secret) + " 2>/dev/null");
+	std::string publicKey = Run("openssl pkey -in " + Quote(secret)
+		+ " -pubout 2>/dev/null");
+	std::string sumsPath = work + "/SHA256SUMS", sigPath = work + "/SHA256SUMS.sig";
+	WriteFile(sumsPath,
+		"1111111111111111111111111111111111111111111111111111111111111111  repo\n"
+		"2222222222222222222222222222222222222222222222222222222222222222  repo.info\n");
+	int status;
+	Run("openssl pkeyutl -sign -rawin -inkey " + Quote(secret) + " -in "
+		+ Quote(sumsPath) + " 2>/dev/null | openssl base64 -A > " + Quote(sigPath)
+		+ " 2>/dev/null", &status);
+	std::string sig;
+	ReadFile(sigPath, &sig);
+	Check(publicKey.find("BEGIN PUBLIC KEY") != std::string::npos && Trim(sig).size() > 80,
+		"throwaway key made, test list signed");
+
+	SignedSums sums;
+	int usedKey = -2;
+	const char* withThrowaway[] = { kSigningKeyPEM, publicKey.c_str() };
+	Check(VerifySumsWithKeys(sumsPath, sigPath, withThrowaway, 2, work, &sums, &usedKey)
+			== kSignatureOK && usedKey == 1 && sums.count("repo") == 1,
+		"list signed by the second key: verifies, second key reported");
+
+	const char* throwawayFirst[] = { publicKey.c_str(), kBackupSigningKeyPEM };
+	Check(VerifySumsWithKeys(sumsPath, sigPath, throwawayFirst, 2, work, &sums, &usedKey)
+			== kSignatureOK && usedKey == 0,
+		"list signed by the first key: first key reported");
+
+	Check(VerifySumsWithKeys(sumsPath, sigPath, kTrustedKeys, kTrustedKeyCount, work,
+			&sums, &usedKey) == kSignatureBad && usedKey == -1 && sums.empty(),
+		"list signed by an unknown key: refused by the trusted keys");
+
+	std::string text;
+	ReadFile(sumsPath, &text);
+	text[0] = '3';
+	WriteFile(sumsPath, text);
+	Check(VerifySumsWithKeys(sumsPath, sigPath, withThrowaway, 2, work, &sums, &usedKey)
+			== kSignatureBad && usedKey == -1,
+		"changed list, second key: refused");
+
 	RemoveTree(work);
 }
 
@@ -408,6 +473,7 @@ main(int argc, char** argv)
 	TestCurlExit();
 	TestAlreadyCurrent();
 	TestSignature(argv[1]);
+	TestBackupKey();
 	TestFiles(argv[1]);
 	printf(sFailures == 0 ? "== PASS\n" : "== FAIL (%d)\n", sFailures);
 	return sFailures == 0 ? 0 : 1;

@@ -104,6 +104,7 @@ enum StringKey {
 	kAlreadySame,          // "%s %s is already installed, the same version..." -- name, installed
 	kNothingChanged,
 	kGuardCrashed,         // "pkgman crashed before...:\n\n%s" -- its output
+	kSigVerifiedBackup,    // status line: verified with the backup key
 	kStringCount
 };
 
@@ -202,6 +203,7 @@ static const char* kTable[kStringCount][6] = {
 	/* kAlreadySame         */ {"%s %s is already installed, the same version as the repository's.", "%s %s이(가) 이미 설치되어 있으며, 저장소와 같은 버전입니다.", "%s %s はすでにインストールされており、リポジトリと同じバージョンです。", "%s %s è già installato, nella stessa versione del repository.", "%s %s est déjà installé, dans la même version que le dépôt.", "%s %s ya está instalado, en la misma versión que el repositorio."},
 	/* kNothingChanged      */ {"Nothing was changed.", "아무것도 변경하지 않았습니다.", "何も変更していません。", "Non è stato modificato nulla.", "Rien n'a été modifié.", "No se ha cambiado nada."},
 	/* kGuardCrashed        */ {"pkgman crashed before it could work out the changes, so nothing was changed:\n\n%s", "pkgman이 변경 내용을 계산하기 전에 비정상 종료되어 아무것도 변경하지 않았습니다:\n\n%s", "pkgman が変更内容を決める前に異常終了したため、何も変更していません:\n\n%s", "pkgman si è interrotto in modo anomalo prima di calcolare le modifiche, quindi non è stato modificato nulla:\n\n%s", "pkgman s'est arrêté brutalement avant de déterminer les changements, rien n'a donc été modifié :\n\n%s", "pkgman terminó de forma anómala antes de determinar los cambios, así que no se ha cambiado nada:\n\n%s"},
+	/* kSigVerifiedBackup   */ {"Repository signature verified (backup key)", "저장소 서명 확인됨(백업 키)", "リポジトリの署名を確認済み (予備の鍵)", "Firma del repository verificata (chiave di riserva)", "Signature du dépôt vérifiée (clé de secours)", "Firma del repositorio verificada (clave de reserva)"},
 };
 
 static const char* kLanguageCodes[6] = {"en", "ko", "ja", "it", "fr", "es"};

@@ -16,6 +16,10 @@ R AppMarketを使うと、Terminalで`pkgman`コマンドを打たなくても�
 
   `1d8a1481ca875e514d02c9ee36f1e95c3dadaa82e7505eef8aaae8208ce2b323`
 
+  アプリは 2 つ目の鍵も受け付けます。1 つ目の鍵が使われなくなった場合にだけ使う予備の鍵です:
+
+  `6067a46eeae3cbeaed0d7dabbe75e1da342870f3f795d98b7f8c62fe76523c7a`
+
   手動で確認するには [verify-repo.sh](https://pkgman.rainygirl.com/verify-repo.sh) をダウンロードして `sh verify-repo.sh` を実行してください。同じフィンガープリントが表示されます。
 - **安全な変更。** どの変更もまず実行せずに pkgman に問い合わせます。要求していないパッケージの削除、ほかのパッケージのダウングレード、システムパッケージ (`haiku`、`haiku_loader`、`haiku_x86`) の変更が含まれる場合、R AppMarket は中止してその変更を一覧表示します。
 - **元に戻す。** Haiku は変更のたびに置き換えたパッケージを保管します (`/boot/system/packages/administrative/state_*`)。インストール済みパッケージの以前のバージョンが残っていれば、パッケージを選んで **&lt;バージョン&gt; に戻す** をクリックします。

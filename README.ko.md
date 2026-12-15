@@ -16,6 +16,10 @@ R AppMarket은 Terminal에 `pkgman` 명령을 직접 치지 않고도, 창 하�
 
   `1d8a1481ca875e514d02c9ee36f1e95c3dadaa82e7505eef8aaae8208ce2b323`
 
+  앱은 두 번째 키도 받아들입니다. 첫 번째 키를 더 이상 쓰지 않게 될 때만 쓰는 백업 키입니다:
+
+  `6067a46eeae3cbeaed0d7dabbe75e1da342870f3f795d98b7f8c62fe76523c7a`
+
   직접 확인하려면 [verify-repo.sh](https://pkgman.rainygirl.com/verify-repo.sh)를 내려받아 `sh verify-repo.sh`를 실행하세요. 같은 지문이 출력됩니다.
 - **안전한 변경.** 모든 변경은 먼저 pkgman에 실행하지 않고 물어봅니다. 요청하지 않은 패키지를 제거하거나 다른 패키지를 이전 버전으로 내리거나 시스템 패키지(`haiku`, `haiku_loader`, `haiku_x86`)를 건드리게 되면, R AppMarket은 중단하고 그 변경 목록을 보여 줍니다.
 - **되돌리기.** Haiku는 변경할 때마다 교체된 패키지를 보관합니다(`/boot/system/packages/administrative/state_*`). 설치된 패키지의 이전 버전이 남아 있으면 패키지를 고르고 **&lt;버전&gt;(으)로 되돌리기**를 누르세요.

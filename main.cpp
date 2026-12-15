@@ -1281,6 +1281,8 @@ static const char* kRepoCacheDir = "/boot/system/cache/package-repositories";
 
 static BLocker sSignedSumsLock("rappmarket signed sums");
 static std::map<std::string, safeops::SignedSums> sSignedSums;
+// Which of safeops::kTrustedKeys verified each list in sSignedSums.
+static std::map<std::string, int> sSignedKeys;
 
 struct SignedRepo {
 	BString name;      // pkgman's name for it: its settings and cache file
@@ -1324,10 +1326,11 @@ FindSignedRepos(std::vector<SignedRepo>* repos)
 
 
 // The signed list of `url`: the session's copy, or (when there is none, or
-// with `refetch`) a fresh download, kept when it verifies.
+// with `refetch`) a fresh download, kept when it verifies. *usedKey, when
+// given: the safeops::kTrustedKeys index that verified it.
 static safeops::SignatureResult
 GetSignedSums(const std::string& url, bool refetch, safeops::SignedSums* sums,
-	int* curlStatus = NULL)
+	int* curlStatus = NULL, int* usedKey = NULL)
 {
 	if (curlStatus != NULL)
 		*curlStatus = 0;
@@ -1337,15 +1340,24 @@ GetSignedSums(const std::string& url, bool refetch, safeops::SignedSums* sums,
 			= sSignedSums.find(url);
 		if (found != sSignedSums.end()) {
 			*sums = found->second;
+			if (usedKey != NULL)
+				*usedKey = sSignedKeys[url];
 			return safeops::kSignatureOK;
 		}
 	}
-	safeops::SignatureResult result = safeops::FetchSignedSums(url, sums, curlStatus);
+	int key = -1;
+	safeops::SignatureResult result = safeops::FetchSignedSums(url, sums, curlStatus,
+		&key);
+	if (usedKey != NULL)
+		*usedKey = key;
 	BAutolock lock(sSignedSumsLock);
-	if (result == safeops::kSignatureOK)
+	if (result == safeops::kSignatureOK) {
 		sSignedSums[url] = *sums;
-	else
+		sSignedKeys[url] = key;
+	} else {
 		sSignedSums.erase(url);
+		sSignedKeys.erase(url);
+	}
 	return result;
 }
 
@@ -1362,9 +1374,10 @@ CachedIndexIsSigned(const SignedRepo& repo, const safeops::SignedSums& sums)
 
 enum RepoCheck { kRepoCheckOK, kRepoCheckIndex, kRepoCheckDownload, kRepoCheckSignature };
 
-// *curlStatus: curl's exit status when the list could not be downloaded.
+// *curlStatus: curl's exit status when the list could not be downloaded;
+// *usedKey: the kTrustedKeys index that verified it.
 static RepoCheck
-CheckSignedRepo(const SignedRepo& repo, int* curlStatus)
+CheckSignedRepo(const SignedRepo& repo, int* curlStatus, int* usedKey)
 {
 	bool hadCopy;
 	{
@@ -1376,7 +1389,7 @@ CheckSignedRepo(const SignedRepo& repo, int* curlStatus)
 	safeops::SignedSums sums;
 	for (int attempt = 0; attempt < (hadCopy ? 2 : 1); attempt++) {
 		safeops::SignatureResult result = GetSignedSums(repo.url, attempt > 0, &sums,
-			curlStatus);
+			curlStatus, usedKey);
 		if (result == safeops::kSignatureDownloadFailed)
 			return kRepoCheckDownload;
 		if (result != safeops::kSignatureOK)
@@ -1392,13 +1405,16 @@ CheckSignedRepo(const SignedRepo& repo, int* curlStatus)
 // index is not the signed one and `allowRefresh`, runs `pkgman refresh` once
 // and checks them all again. On failure, *failedRepo and *reason say which
 // and why (localized); *noOpenssl, when given, whether that is because
-// there is no openssl to check the signature with.
+// there is no openssl to check the signature with. *backupKey, when given:
+// whether a list verified only with the backup key (safeops::kTrustedKeys).
 static SignatureState
 VerifySignedRepos(bool allowRefresh, BString* failedRepo, BString* reason,
-	bool* noOpenssl = NULL)
+	bool* noOpenssl = NULL, bool* backupKey = NULL)
 {
 	if (noOpenssl != NULL)
 		*noOpenssl = false;
+	if (backupKey != NULL)
+		*backupKey = false;
 	std::vector<SignedRepo> repos;
 	FindSignedRepos(&repos);
 	if (repos.empty())
@@ -1415,10 +1431,13 @@ VerifySignedRepos(bool allowRefresh, BString* failedRepo, BString* reason,
 	for (int pass = 0; pass < 2; pass++) {
 		bool indexMismatch = false;
 		for (size_t i = 0; i < repos.size(); i++) {
-			int curlStatus = 0;
-			RepoCheck check = CheckSignedRepo(repos[i], &curlStatus);
-			if (check == kRepoCheckOK)
+			int curlStatus = 0, usedKey = -1;
+			RepoCheck check = CheckSignedRepo(repos[i], &curlStatus, &usedKey);
+			if (check == kRepoCheckOK) {
+				if (usedKey > 0 && backupKey != NULL)
+					*backupKey = true;
 				continue;
+			}
 			*failedRepo = repos[i].url.c_str();
 			if (check == kRepoCheckIndex) {
 				indexMismatch = true;
@@ -1581,12 +1600,13 @@ StatusThreadFunc(void* data)
 	if (job->refresh) {
 		RunCaptured("pkgman refresh < /dev/null > /dev/null 2>&1");
 		BString failedRepo, reason;
-		bool noOpenssl;
+		bool noOpenssl, backupKey;
 		done.AddInt32("signature",
-			VerifySignedRepos(false, &failedRepo, &reason, &noOpenssl));
+			VerifySignedRepos(false, &failedRepo, &reason, &noOpenssl, &backupKey));
 		done.AddString("sigrepo", failedRepo);
 		done.AddString("sigreason", reason);
 		done.AddBool("signoopenssl", noOpenssl);
+		done.AddBool("sigbackup", backupKey);
 	}
 
 	VersionMap installed, latest;
@@ -2289,17 +2309,17 @@ TakeOutAlreadyCurrent(InstallJob* job, BStringList* current)
 // VerifySignedRepos). False, with *refusal, when they do not verify.
 static bool
 VerifyBeforeJob(const BMessenger& target, SignatureState* signature,
-	BString* refusal, bool* noOpenssl)
+	BString* refusal, bool* noOpenssl, bool* backupKey)
 {
 	SendLog(target, T(kSigChecking));
 	BString failedRepo, reason;
-	*signature = VerifySignedRepos(true, &failedRepo, &reason, noOpenssl);
+	*signature = VerifySignedRepos(true, &failedRepo, &reason, noOpenssl, backupKey);
 	if (*signature == kSignatureFailed) {
 		*refusal = TF2(kSigFailedAlert, failedRepo.String(), reason.String());
 		return false;
 	}
 	if (*signature == kSignatureVerified)
-		SendLog(target, T(kSigVerified));
+		SendLog(target, T(*backupKey ? kSigVerifiedBackup : kSigVerified));
 	return true;
 }
 
@@ -2467,9 +2487,10 @@ InstallThreadFunc(void* data)
 	// so for an update the signature is checked after that run, right
 	// before the real one, and again after it.
 	SignatureState signature = kSignatureNone;
-	bool noOpenssl = false;
+	bool noOpenssl = false, backupKey = false;
 	if (!stopped && (job->kind == kJobInstall || job->kind == kJobRevert))
-		stopped = !VerifyBeforeJob(job->target, &signature, &refusal, &noOpenssl);
+		stopped = !VerifyBeforeJob(job->target, &signature, &refusal, &noOpenssl,
+			&backupKey);
 
 	if (!stopped) {
 		BString planArgs(verb);
@@ -2479,7 +2500,8 @@ InstallThreadFunc(void* data)
 	}
 
 	if (!stopped && job->kind == kJobUpdate)
-		stopped = !VerifyBeforeJob(job->target, &signature, &refusal, &noOpenssl);
+		stopped = !VerifyBeforeJob(job->target, &signature, &refusal, &noOpenssl,
+			&backupKey);
 
 	BString output;
 	if (!stopped) {
@@ -2560,6 +2582,7 @@ InstallThreadFunc(void* data)
 	done.AddString("refusal", refusal);
 	done.AddInt32("signature", signature);
 	done.AddBool("signoopenssl", noOpenssl);
+	done.AddBool("sigbackup", backupKey);
 	if (notice.Length() > 0) {
 		// Nothing else to do: the status line says why (the one package's
 		// line, or "not changed").
@@ -3671,9 +3694,11 @@ private:
 			return;
 		}
 		bool verified = state == kSignatureVerified;
-		bool noOpenssl = false;
+		bool noOpenssl = false, backupKey = false;
 		message->FindBool("signoopenssl", &noOpenssl);
-		fSignatureView->SetText(T(verified ? kSigVerified
+		message->FindBool("sigbackup", &backupKey);
+		fSignatureView->SetText(T(verified
+			? (backupKey ? kSigVerifiedBackup : kSigVerified)
 			: (noOpenssl ? kSigNoOpenssl : kSigFailed)));
 		fSignatureView->SetHighColor(verified
 			? ui_color(B_PANEL_TEXT_COLOR) : MakeColor(198, 40, 40));

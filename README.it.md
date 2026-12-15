@@ -16,6 +16,10 @@ I pacchetti installati che hanno una versione più recente in un repository sono
 
   `1d8a1481ca875e514d02c9ee36f1e95c3dadaa82e7505eef8aaae8208ce2b323`
 
+  L'app accetta anche una seconda chiave, di riserva, usata solo se la prima viene ritirata:
+
+  `6067a46eeae3cbeaed0d7dabbe75e1da342870f3f795d98b7f8c62fe76523c7a`
+
   Per controllare a mano un computer, scarica [verify-repo.sh](https://pkgman.rainygirl.com/verify-repo.sh) ed esegui `sh verify-repo.sh`; mostra la stessa impronta.
 - **Modifiche sicure.** Ogni modifica viene prima chiesta a pkgman senza eseguirla. Se pkgman rimuoverebbe anche pacchetti che non hai chiesto di rimuovere, ne riporterebbe altri a versioni precedenti o toccherebbe il pacchetto di sistema (`haiku`, `haiku_loader`, `haiku_x86`), R AppMarket si ferma ed elenca quelle modifiche.
 - **Ripristino.** Haiku conserva i pacchetti sostituiti da ogni modifica (in `/boot/system/packages/administrative/state_*`). Se ha conservato una versione precedente di un pacchetto installato, seleziona il pacchetto e fai clic su **Ripristina &lt;versione&gt;**.

@@ -3,7 +3,7 @@
 //  - the repository signature: pkgman.rainygirl.com publishes, next to each
 //    repository's `repo`, `repo.info` and packages/*.hpkg, a SHA256SUMS list
 //    of them and SHA256SUMS.sig, an Ed25519 signature of that list (base64).
-//    The list is checked with the public key below (openssl, as
+//    The list is checked with the public keys below (openssl, as
 //    verify-repo.sh does on the command line); the repository index pkgman
 //    has cached must then be one the list names. pkgman checks every package
 //    it downloads against the checksum in that index, so this covers the
@@ -41,6 +41,19 @@ static const char* kSigningKeyPEM =
 	"-----BEGIN PUBLIC KEY-----\n"
 	"MCowBQYDK2VwAyEADZT5/zWLDTgN26iS2NQxrKFwPfXLCtfKf3vCwnbKFis=\n"
 	"-----END PUBLIC KEY-----\n";
+
+// The backup key, used only if the one above is ever retired; a list signed
+// with it is accepted the same. Fingerprint:
+// 6067a46eeae3cbeaed0d7dabbe75e1da342870f3f795d98b7f8c62fe76523c7a
+static const char* kBackupSigningKeyPEM =
+	"-----BEGIN PUBLIC KEY-----\n"
+	"MCowBQYDK2VwAyEAcI/psrO8bDFOZ+Q3eXLRfKY9HA6wqcC3i4uoCo1mPFc=\n"
+	"-----END PUBLIC KEY-----\n";
+
+// The keys a signed list is accepted from, in the order they are tried:
+// index 0 the signing key, 1 the backup.
+static const char* const kTrustedKeys[] = { kSigningKeyPEM, kBackupSigningKeyPEM };
+static const int kTrustedKeyCount = 2;
 
 static const char* kSignedHost = "pkgman.rainygirl.com";
 
@@ -391,15 +404,41 @@ VerifySumsFiles(const std::string& sumsPath, const std::string& sigPath,
 }
 
 
-// Downloads <baseURL>/SHA256SUMS and SHA256SUMS.sig and checks them (see
-// VerifySumsFiles). *curlStatus, when given, is curl's exit status for the
-// first download that failed (0 when both came).
+// VerifySumsFiles with each of `keys` in turn (count of them): good when any
+// of them verifies. *usedKey, when given, is the index of the key that did
+// (-1 when none did).
 inline SignatureResult
-FetchSignedSums(const std::string& baseURL, SignedSums* sums, int* curlStatus = NULL)
+VerifySumsWithKeys(const std::string& sumsPath, const std::string& sigPath,
+	const char* const* keys, int count, const std::string& workDir, SignedSums* sums,
+	int* usedKey = NULL)
+{
+	if (usedKey != NULL)
+		*usedKey = -1;
+	sums->clear();
+	for (int i = 0; i < count; i++) {
+		if (VerifySumsFiles(sumsPath, sigPath, keys[i], workDir, sums) == kSignatureOK) {
+			if (usedKey != NULL)
+				*usedKey = i;
+			return kSignatureOK;
+		}
+	}
+	return kSignatureBad;
+}
+
+
+// Downloads <baseURL>/SHA256SUMS and SHA256SUMS.sig and checks them with the
+// trusted keys (see VerifySumsWithKeys). *curlStatus, when given, is curl's
+// exit status for the first download that failed (0 when both came);
+// *usedKey, the kTrustedKeys index that verified (-1 for none).
+inline SignatureResult
+FetchSignedSums(const std::string& baseURL, SignedSums* sums, int* curlStatus = NULL,
+	int* usedKey = NULL)
 {
 	sums->clear();
 	if (curlStatus != NULL)
 		*curlStatus = 0;
+	if (usedKey != NULL)
+		*usedKey = -1;
 	std::string dir = MakeTempDir();
 	if (dir.empty())
 		return kSignatureDownloadFailed;
@@ -414,7 +453,8 @@ FetchSignedSums(const std::string& baseURL, SignedSums* sums, int* curlStatus = 
 		*curlStatus = sumsStatus != 0 ? sumsStatus : sigStatus;
 	SignatureResult result = kSignatureDownloadFailed;
 	if (sumsStatus == 0 && sigStatus == 0)
-		result = VerifySumsFiles(sumsPath, sigPath, kSigningKeyPEM, dir, sums);
+		result = VerifySumsWithKeys(sumsPath, sigPath, kTrustedKeys, kTrustedKeyCount,
+			dir, sums, usedKey);
 	RemoveTree(dir);
 	return result;
 }
