@@ -204,9 +204,15 @@ HostFromURL(const char* url)
 // The warning badge text for a repo R AppMarket cannot vouch for (see
 // safeops::RepoTrust): "unsigned · http", "unsigned" or "http"; empty for
 // a repo whose signature it checks.
+// Off for now: no unsigned/http badges and no "use it anyway?" question.
+// Turning it on brings both back (RepoWarning, _ConfirmUntrustedRepo).
+static const bool kShowRepoWarnings = false;
+
 static BString
 RepoWarning(const char* url)
 {
+	if (!kShowRepoWarnings)
+		return BString();
 	int trust = safeops::RepoTrust(url);
 	BString text;
 	if ((trust & safeops::kRepoUnsigned) != 0)
@@ -4891,6 +4897,8 @@ private:
 	// caller still owns it), for a repo that needs no asking.
 	bool _ConfirmUntrustedRepo(const BString& url, BMessage* reply)
 	{
+		if (!kShowRepoWarnings)
+			return false;
 		int trust = safeops::RepoTrust(url.String());
 		if (trust == safeops::kRepoTrusted)
 			return false;
