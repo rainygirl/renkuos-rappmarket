@@ -91,6 +91,19 @@ enum StringKey {
 	kRevertedDone,         // "%s: reverted to the previous version."
 	kRevertQuestion,       // "Revert %s from version %s to %s?..." -- name, now, older
 	kPreviousVersion,      // "Previous version kept by the system: %s"
+	kCouldNotReachBecause, // "Could not reach the repository: %s" -- a kCause* below
+	kCauseNoCurl,
+	kCauseDNS,
+	kCauseTLS,
+	kCauseNetwork,
+	kCauseHTTP,            // "...HTTP error %s" -- the status code
+	kCauseOther,           // "curl failed (exit status %s)"
+	kSigReasonNoOpenssl,
+	kSigNoOpenssl,         // status line under the list
+	kAlreadyNewer,         // "%s %s is already installed, newer than ... %s." -- name, installed, repo's
+	kAlreadySame,          // "%s %s is already installed, the same version..." -- name, installed
+	kNothingChanged,
+	kGuardCrashed,         // "pkgman crashed before...:\n\n%s" -- its output
 	kStringCount
 };
 
@@ -176,6 +189,19 @@ static const char* kTable[kStringCount][6] = {
 	/* kRevertedDone        */ {"%s: reverted to the previous version.", "%s: 이전 버전으로 되돌렸습니다.", "%s: 以前のバージョンに戻しました。", "%s: ripristinata la versione precedente.", "%s : version précédente rétablie.", "%s: se ha vuelto a la versión anterior."},
 	/* kRevertQuestion      */ {"Revert %s from version %s to %s?\n\nThe system kept this older package when it was replaced; it is installed again in place of the current one.", "%s을(를) 버전 %s에서 %s(으)로 되돌릴까요?\n\n교체될 때 시스템이 보관해 둔 이전 패키지를 현재 패키지 대신 다시 설치합니다.", "%s をバージョン %s から %s に戻しますか?\n\n置き換えられたときにシステムが保管していた以前のパッケージを、現在のものの代わりに再びインストールします。", "Ripristinare %s dalla versione %s alla %s?\n\nIl sistema ha conservato questo pacchetto precedente quando è stato sostituito; viene reinstallato al posto di quello attuale.", "Ramener %s de la version %s à la %s ?\n\nLe système a conservé ce paquet plus ancien lorsqu'il a été remplacé ; il est réinstallé à la place de l'actuel.", "¿Volver %s de la versión %s a la %s?\n\nEl sistema conservó este paquete anterior cuando fue sustituido; se instala de nuevo en lugar del actual."},
 	/* kPreviousVersion     */ {"Previous version kept by the system: %s", "시스템이 보관한 이전 버전: %s", "システムが保管している以前のバージョン: %s", "Versione precedente conservata dal sistema: %s", "Version précédente conservée par le système : %s", "Versión anterior conservada por el sistema: %s"},
+	/* kCouldNotReachBecause */ {"Could not reach the repository: %s", "저장소에 연결할 수 없습니다: %s", "リポジトリに接続できませんでした: %s", "Impossibile raggiungere il repository: %s", "Impossible de joindre le dépôt : %s", "No se pudo contactar con el repositorio: %s"},
+	/* kCauseNoCurl         */ {"curl was not found", "curl을 찾을 수 없음", "curl が見つかりません", "curl non trovato", "curl introuvable", "no se encontró curl"},
+	/* kCauseDNS            */ {"the server name could not be resolved (DNS)", "서버 이름을 확인할 수 없음(DNS)", "サーバー名を解決できません (DNS)", "impossibile risolvere il nome del server (DNS)", "le nom du serveur n'a pas pu être résolu (DNS)", "no se pudo resolver el nombre del servidor (DNS)"},
+	/* kCauseTLS            */ {"the secure connection failed (TLS/certificate -- is the clock right?)", "보안 연결 실패(TLS/인증서 -- 시계가 맞는지 확인하세요)", "安全な接続に失敗しました (TLS/証明書 -- 時計は合っていますか?)", "connessione sicura non riuscita (TLS/certificato -- l'orologio è giusto?)", "la connexion sécurisée a échoué (TLS/certificat -- l'horloge est-elle à l'heure ?)", "falló la conexión segura (TLS/certificado -- ¿está bien la hora?)"},
+	/* kCauseNetwork        */ {"no connection (no network, or it timed out)", "연결 안 됨(네트워크 없음 또는 시간 초과)", "接続できません (ネットワークなし、またはタイムアウト)", "nessuna connessione (rete assente o tempo scaduto)", "pas de connexion (pas de réseau, ou délai dépassé)", "sin conexión (no hay red o se agotó el tiempo)"},
+	/* kCauseHTTP           */ {"the server answered with HTTP error %s", "서버가 HTTP 오류 %s(으)로 응답함", "サーバーが HTTP エラー %s を返しました", "il server ha risposto con l'errore HTTP %s", "le serveur a répondu par l'erreur HTTP %s", "el servidor respondió con el error HTTP %s"},
+	/* kCauseOther          */ {"curl failed (exit status %s)", "curl 실패(종료 코드 %s)", "curl が失敗しました (終了コード %s)", "curl non riuscito (codice di uscita %s)", "échec de curl (code de sortie %s)", "curl falló (código de salida %s)"},
+	/* kSigReasonNoOpenssl  */ {"openssl was not found, so the signature cannot be checked.", "openssl을 찾을 수 없어 서명을 확인할 수 없습니다.", "openssl が見つからないため、署名を確認できません。", "openssl non trovato: impossibile verificare la firma.", "openssl est introuvable, la signature ne peut donc pas être vérifiée.", "No se encontró openssl, así que no se puede comprobar la firma."},
+	/* kSigNoOpenssl        */ {"Signature not checked: openssl not found", "서명 확인 불가: openssl 없음", "署名を確認できません: openssl がありません", "Firma non verificata: openssl non trovato", "Signature non vérifiée : openssl introuvable", "Firma sin comprobar: no se encontró openssl"},
+	/* kAlreadyNewer        */ {"%s %s is already installed, newer than the repository's %s.", "%s %s이(가) 이미 설치되어 있으며, 저장소의 %s보다 최신입니다.", "%s %s はすでにインストールされており、リポジトリの %s より新しいバージョンです。", "%s %s è già installato ed è più recente della versione %s del repository.", "%s %s est déjà installé, plus récent que la version %s du dépôt.", "%s %s ya está instalado y es más reciente que la versión %s del repositorio."},
+	/* kAlreadySame         */ {"%s %s is already installed, the same version as the repository's.", "%s %s이(가) 이미 설치되어 있으며, 저장소와 같은 버전입니다.", "%s %s はすでにインストールされており、リポジトリと同じバージョンです。", "%s %s è già installato, nella stessa versione del repository.", "%s %s est déjà installé, dans la même version que le dépôt.", "%s %s ya está instalado, en la misma versión que el repositorio."},
+	/* kNothingChanged      */ {"Nothing was changed.", "아무것도 변경하지 않았습니다.", "何も変更していません。", "Non è stato modificato nulla.", "Rien n'a été modifié.", "No se ha cambiado nada."},
+	/* kGuardCrashed        */ {"pkgman crashed before it could work out the changes, so nothing was changed:\n\n%s", "pkgman이 변경 내용을 계산하기 전에 비정상 종료되어 아무것도 변경하지 않았습니다:\n\n%s", "pkgman が変更内容を決める前に異常終了したため、何も変更していません:\n\n%s", "pkgman si è interrotto in modo anomalo prima di calcolare le modifiche, quindi non è stato modificato nulla:\n\n%s", "pkgman s'est arrêté brutalement avant de déterminer les changements, rien n'a donc été modifié :\n\n%s", "pkgman terminó de forma anómala antes de determinar los cambios, así que no se ha cambiado nada:\n\n%s"},
 };
 
 static const char* kLanguageCodes[6] = {"en", "ko", "ja", "it", "fr", "es"};

@@ -14,6 +14,10 @@
 //    would change (see ParsePkgmanPlan); a plan that would remove packages
 //    nobody asked to remove, or touch the system package, is refused.
 //
+//  - why a download failed (curl's exit status, see ClassifyCurlExit), and
+//    which requested packages are already installed in a version the
+//    repository does not exceed (FindAlreadyCurrent).
+//
 // Plain C++98 and std::string only, no Haiku API: the same code builds with
 // gcc2 and on a development host, where tests/safeops_test.cpp runs it.
 #ifndef RAPPMARKET_SAFEOPS_H
@@ -175,6 +179,98 @@ Lower(const std::string& text)
 }
 
 
+// Whether `name` is a command the shell finds in PATH.
+inline bool
+HaveCommand(const std::string& name)
+{
+	int status;
+	Run("command -v " + Quote(name) + " >/dev/null 2>&1", &status);
+	return status == 0;
+}
+
+
+// --- why a download failed --------------------------------------------------
+
+enum FetchProblem {
+	kFetchOK = 0,
+	kFetchNoCurl,      // the shell found no curl (127) or could not run it (126)
+	kFetchDNS,         // the host name did not resolve
+	kFetchTLS,         // TLS handshake or certificate (a wrong clock, often)
+	kFetchNetwork,     // no connection, timed out, or the connection broke
+	kFetchHTTP,        // the server answered with an error (curl -f)
+	kFetchOther
+};
+
+
+// What curl's exit status (as safeops::Run reports it: -1 when it did not
+// exit normally) says went wrong.
+inline FetchProblem
+ClassifyCurlExit(int status)
+{
+	switch (status) {
+		case 0:
+			return kFetchOK;
+		case 126:
+		case 127:
+			return kFetchNoCurl;
+		case 5:		// proxy name
+		case 6:		// host name
+			return kFetchDNS;
+		case 35:	// TLS handshake
+		case 51:	// peer certificate / host name mismatch
+		case 53:	// TLS engine
+		case 54:
+		case 58:	// local certificate
+		case 59:	// cipher
+		case 60:	// peer certificate cannot be verified
+		case 66:	// TLS engine init
+		case 77:	// CA certificate file
+		case 80:	// TLS shutdown
+		case 82:	// CRL
+		case 83:	// certificate issuer check
+		case 90:	// pinned public key
+		case 91:	// certificate status
+			return kFetchTLS;
+		case 7:		// could not connect
+		case 28:	// timed out
+		case 52:	// empty reply
+		case 55:	// send error
+		case 56:	// receive error
+			return kFetchNetwork;
+		case 22:	// HTTP status >= 400 with -f
+			return kFetchHTTP;
+		default:
+			return kFetchOther;
+	}
+}
+
+
+// Whether a failed `curl -f` may have been an HTTP error, worth asking the
+// server for its status code: 22, and 56, which some curl 8 builds return
+// for -f's "The requested URL returned error" over HTTP/2.
+inline bool
+MayBeHttpError(int status)
+{
+	return status == 22 || status == 56;
+}
+
+
+// ClassifyCurlExit, with the status code the server answered a second
+// request with ("404"; "000" or empty when there was no answer).
+inline FetchProblem
+ClassifyCurlFailure(int status, const std::string& httpCode)
+{
+	if (MayBeHttpError(status)) {
+		int code = atoi(httpCode.c_str());
+		if (code >= 400)
+			return kFetchHTTP;
+		if (status == 22)
+			return kFetchHTTP;
+	}
+	return ClassifyCurlExit(status);
+}
+
+
 // --- SHA256SUMS -------------------------------------------------------------
 
 // path -> hash. A path can be listed more than once (an earlier published
@@ -296,11 +392,14 @@ VerifySumsFiles(const std::string& sumsPath, const std::string& sigPath,
 
 
 // Downloads <baseURL>/SHA256SUMS and SHA256SUMS.sig and checks them (see
-// VerifySumsFiles).
+// VerifySumsFiles). *curlStatus, when given, is curl's exit status for the
+// first download that failed (0 when both came).
 inline SignatureResult
-FetchSignedSums(const std::string& baseURL, SignedSums* sums)
+FetchSignedSums(const std::string& baseURL, SignedSums* sums, int* curlStatus = NULL)
 {
 	sums->clear();
+	if (curlStatus != NULL)
+		*curlStatus = 0;
 	std::string dir = MakeTempDir();
 	if (dir.empty())
 		return kSignatureDownloadFailed;
@@ -311,6 +410,8 @@ FetchSignedSums(const std::string& baseURL, SignedSums* sums)
 		+ " < /dev/null >/dev/null 2>&1", &sumsStatus);
 	Run("curl -fsS -m 60 -o " + Quote(sigPath) + " " + Quote(baseURL + "/SHA256SUMS.sig")
 		+ " < /dev/null >/dev/null 2>&1", &sigStatus);
+	if (curlStatus != NULL)
+		*curlStatus = sumsStatus != 0 ? sumsStatus : sigStatus;
 	SignatureResult result = kSignatureDownloadFailed;
 	if (sumsStatus == 0 && sigStatus == 0)
 		result = VerifySumsFiles(sumsPath, sigPath, kSigningKeyPEM, dir, sums);
@@ -371,10 +472,11 @@ struct PlannedChange {
 
 struct Plan {
 	bool found;            // the "following changes" list was there
+	bool asked;            // and the "Continue?" question after it
 	bool nothingToDo;
 	std::vector<PlannedChange> changes;
 
-	Plan() : found(false), nothingToDo(false) {}
+	Plan() : found(false), asked(false), nothingToDo(false) {}
 };
 
 
@@ -412,6 +514,7 @@ ParsePkgmanPlan(const std::string& output, Plan* plan)
 			continue;
 		if (line.substr(0, 9) == "Continue?") {
 			inList = false;
+			plan->asked = true;
 			continue;
 		}
 		std::vector<std::string> words;
@@ -432,6 +535,32 @@ ParsePkgmanPlan(const std::string& output, Plan* plan)
 		}
 		plan->changes.push_back(change);
 	}
+}
+
+
+enum PlanOutcome {
+	kPlanListed,           // the changes are in plan.changes
+	kPlanNothingToDo,
+	kPlanCrashed,          // pkgman died (a signal, "Abort") before it asked
+	kPlanNone              // it stopped by itself without a plan (no match,
+	                       // problems): its output says why
+};
+
+
+// How the plan run ended, from what it printed (ParsePkgmanPlan) and the
+// shell's exit status (safeops::Run: -1 when the shell itself did not exit
+// normally; 128 + the signal when pkgman was killed by one). Answering "n"
+// makes pkgman exit with 1, so only a signal counts as a crash -- and a
+// list it never asked about may be cut short, so it is not trusted then.
+inline PlanOutcome
+ClassifyPlanRun(const Plan& plan, int exitStatus)
+{
+	bool killed = exitStatus < 0 || exitStatus >= 128;
+	if (plan.nothingToDo && !plan.found)
+		return kPlanNothingToDo;
+	if (killed && !plan.asked)
+		return kPlanCrashed;
+	return plan.found ? kPlanListed : kPlanNone;
 }
 
 
@@ -482,6 +611,49 @@ FindUnsafeChanges(const Plan& plan, const std::vector<std::string>& requested,
 			unsafe = compare(change.newVersion, change.version) < 0;
 		if (unsafe)
 			offending->push_back(change.line);
+	}
+}
+
+// --- packages that are already current ---------------------------------------
+//
+// pkgman install/update of a package whose installed version is newer than
+// the repository's has crashed pkgman ("Abort"; seen with a package
+// installed from a local file). Such packages are not handed to it.
+
+struct CurrentPackage {
+	std::string name;
+	std::string installed;
+	std::string available;  // the repository's newest
+};
+
+
+typedef std::map<std::string, std::string> NameVersionMap;
+
+
+// Splits `requested` into the packages to hand to pkgman (*remaining) and
+// those installed in a version at least the repository's newest
+// (*current). A package the repository has no version for, or that is not
+// installed, is left to pkgman.
+inline void
+FindAlreadyCurrent(const std::vector<std::string>& requested,
+	const NameVersionMap& installed, const NameVersionMap& available,
+	VersionCompareFunction compare, std::vector<CurrentPackage>* current,
+	std::vector<std::string>* remaining)
+{
+	for (size_t i = 0; i < requested.size(); i++) {
+		const std::string& name = requested[i];
+		NameVersionMap::const_iterator have = installed.find(name);
+		NameVersionMap::const_iterator best = available.find(name);
+		if (have != installed.end() && best != available.end()
+				&& !have->second.empty() && !best->second.empty()
+				&& compare(have->second, best->second) >= 0) {
+			CurrentPackage package;
+			package.name = name;
+			package.installed = have->second;
+			package.available = best->second;
+			current->push_back(package);
+		} else
+			remaining->push_back(name);
 	}
 }
 

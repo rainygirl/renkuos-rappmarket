@@ -47,6 +47,7 @@
 #include <package/RepositoryCache.h>
 
 #include <dlfcn.h>
+#include <signal.h>
 #include <sys/wait.h>
 
 using BPackageKit::BPackageInfo;
@@ -276,6 +277,37 @@ RunCaptured(const char* command)
 		result.Append(buf, (int32)n);
 	pclose(pipe);
 	return result;
+}
+
+// Why a `curl -f` of `url` failed, in words (a kCause* string), from its
+// exit status as safeops::Run reports it. For an HTTP error the server is
+// asked once more, for the status code.
+static BString
+DescribeCurlFailure(int status, const BString& url)
+{
+	std::string code;
+	if (safeops::MayBeHttpError(status)) {
+		std::string cmd("curl -sS -o /dev/null -w '%{http_code}' ");
+		cmd += safeops::Quote(url.String());
+		cmd += " < /dev/null 2>/dev/null";
+		code = safeops::Trim(safeops::Run(cmd));
+	}
+	BString number;
+	number << status;
+	switch (safeops::ClassifyCurlFailure(status, code)) {
+		case safeops::kFetchNoCurl:
+			return T(kCauseNoCurl);
+		case safeops::kFetchDNS:
+			return T(kCauseDNS);
+		case safeops::kFetchTLS:
+			return T(kCauseTLS);
+		case safeops::kFetchNetwork:
+			return T(kCauseNetwork);
+		case safeops::kFetchHTTP:
+			return TF(kCauseHTTP, atoi(code.c_str()) > 0 ? code.c_str() : "?");
+		default:
+			return TF(kCauseOther, number.String());
+	}
 }
 
 static bool
@@ -1294,8 +1326,11 @@ FindSignedRepos(std::vector<SignedRepo>* repos)
 // The signed list of `url`: the session's copy, or (when there is none, or
 // with `refetch`) a fresh download, kept when it verifies.
 static safeops::SignatureResult
-GetSignedSums(const std::string& url, bool refetch, safeops::SignedSums* sums)
+GetSignedSums(const std::string& url, bool refetch, safeops::SignedSums* sums,
+	int* curlStatus = NULL)
 {
+	if (curlStatus != NULL)
+		*curlStatus = 0;
 	if (!refetch) {
 		BAutolock lock(sSignedSumsLock);
 		std::map<std::string, safeops::SignedSums>::const_iterator found
@@ -1305,7 +1340,7 @@ GetSignedSums(const std::string& url, bool refetch, safeops::SignedSums* sums)
 			return safeops::kSignatureOK;
 		}
 	}
-	safeops::SignatureResult result = safeops::FetchSignedSums(url, sums);
+	safeops::SignatureResult result = safeops::FetchSignedSums(url, sums, curlStatus);
 	BAutolock lock(sSignedSumsLock);
 	if (result == safeops::kSignatureOK)
 		sSignedSums[url] = *sums;
@@ -1327,8 +1362,9 @@ CachedIndexIsSigned(const SignedRepo& repo, const safeops::SignedSums& sums)
 
 enum RepoCheck { kRepoCheckOK, kRepoCheckIndex, kRepoCheckDownload, kRepoCheckSignature };
 
+// *curlStatus: curl's exit status when the list could not be downloaded.
 static RepoCheck
-CheckSignedRepo(const SignedRepo& repo)
+CheckSignedRepo(const SignedRepo& repo, int* curlStatus)
 {
 	bool hadCopy;
 	{
@@ -1339,7 +1375,8 @@ CheckSignedRepo(const SignedRepo& repo)
 	// once more with a fresh one.
 	safeops::SignedSums sums;
 	for (int attempt = 0; attempt < (hadCopy ? 2 : 1); attempt++) {
-		safeops::SignatureResult result = GetSignedSums(repo.url, attempt > 0, &sums);
+		safeops::SignatureResult result = GetSignedSums(repo.url, attempt > 0, &sums,
+			curlStatus);
 		if (result == safeops::kSignatureDownloadFailed)
 			return kRepoCheckDownload;
 		if (result != safeops::kSignatureOK)
@@ -1354,19 +1391,32 @@ CheckSignedRepo(const SignedRepo& repo)
 // Checks every signed repository pkgman is configured with. When a cached
 // index is not the signed one and `allowRefresh`, runs `pkgman refresh` once
 // and checks them all again. On failure, *failedRepo and *reason say which
-// and why (localized).
+// and why (localized); *noOpenssl, when given, whether that is because
+// there is no openssl to check the signature with.
 static SignatureState
-VerifySignedRepos(bool allowRefresh, BString* failedRepo, BString* reason)
+VerifySignedRepos(bool allowRefresh, BString* failedRepo, BString* reason,
+	bool* noOpenssl = NULL)
 {
+	if (noOpenssl != NULL)
+		*noOpenssl = false;
 	std::vector<SignedRepo> repos;
 	FindSignedRepos(&repos);
 	if (repos.empty())
 		return kSignatureNone;
 
+	if (!safeops::HaveCommand("openssl")) {
+		*failedRepo = repos[0].url.c_str();
+		*reason = T(kSigReasonNoOpenssl);
+		if (noOpenssl != NULL)
+			*noOpenssl = true;
+		return kSignatureFailed;
+	}
+
 	for (int pass = 0; pass < 2; pass++) {
 		bool indexMismatch = false;
 		for (size_t i = 0; i < repos.size(); i++) {
-			RepoCheck check = CheckSignedRepo(repos[i]);
+			int curlStatus = 0;
+			RepoCheck check = CheckSignedRepo(repos[i], &curlStatus);
 			if (check == kRepoCheckOK)
 				continue;
 			*failedRepo = repos[i].url.c_str();
@@ -1377,6 +1427,11 @@ VerifySignedRepos(bool allowRefresh, BString* failedRepo, BString* reason)
 			}
 			*reason = T(check == kRepoCheckDownload
 				? kSigReasonDownload : kSigReasonSignature);
+			if (check == kRepoCheckDownload && curlStatus != 0) {
+				BString url(repos[i].url.c_str());
+				url << "/SHA256SUMS";
+				*reason << " (" << DescribeCurlFailure(curlStatus, url) << ")";
+			}
 			return kSignatureFailed;
 		}
 		if (!indexMismatch)
@@ -1526,9 +1581,12 @@ StatusThreadFunc(void* data)
 	if (job->refresh) {
 		RunCaptured("pkgman refresh < /dev/null > /dev/null 2>&1");
 		BString failedRepo, reason;
-		done.AddInt32("signature", VerifySignedRepos(false, &failedRepo, &reason));
+		bool noOpenssl;
+		done.AddInt32("signature",
+			VerifySignedRepos(false, &failedRepo, &reason, &noOpenssl));
 		done.AddString("sigrepo", failedRepo);
 		done.AddString("sigreason", reason);
+		done.AddBool("signoopenssl", noOpenssl);
 	}
 
 	VersionMap installed, latest;
@@ -2094,17 +2152,19 @@ CheckPlannedChanges(const BString& arguments, const BStringList& requested,
 	BString logLine("$ ");
 	logLine << cmd;
 	SendLog(target, logLine);
-	std::string output = safeops::Run(cmd.String());
+	int exitStatus;
+	std::string output = safeops::Run(cmd.String(), &exitStatus);
 
 	safeops::Plan plan;
 	safeops::ParsePkgmanPlan(output, &plan);
-	if (!plan.found) {
-		if (plan.nothingToDo) {
-			SendLog(target, "Nothing to do.");
-			return true;
-		}
-		// No plan (pkgman found no match, or problems): the end of what it
-		// said.
+	safeops::PlanOutcome outcome = safeops::ClassifyPlanRun(plan, exitStatus);
+	if (outcome == safeops::kPlanNothingToDo) {
+		SendLog(target, "Nothing to do.");
+		return true;
+	}
+	if (outcome != safeops::kPlanListed) {
+		// No plan: pkgman crashed, or found no match or problems. The end
+		// of what it said, and how it ended.
 		std::vector<std::string> lines;
 		safeops::SplitLines(output, &lines);
 		BString tail;
@@ -2118,7 +2178,23 @@ CheckPlannedChanges(const BString& arguments, const BStringList& requested,
 			tail.Prepend(line.c_str());
 			shown++;
 		}
-		*refusal = TF(kGuardNoPlan, tail.String());
+		bool crashed = outcome == safeops::kPlanCrashed;
+		if (crashed || tail.Length() == 0) {
+			BString ending("pkgman: ");
+			if (exitStatus < 0)
+				ending << "?";
+			else if (exitStatus >= 128) {
+				ending << "signal " << exitStatus - 128;
+				if (exitStatus - 128 == SIGABRT)
+					ending << " (Abort)";
+			} else
+				ending << "exit status " << exitStatus;
+			SendLog(target, ending);
+			if (tail.Length() > 0)
+				tail << "\n";
+			tail << ending;
+		}
+		*refusal = TF(crashed ? kGuardCrashed : kGuardNoPlan, tail.String());
 		return false;
 	}
 
@@ -2151,15 +2227,73 @@ CheckPlannedChanges(const BString& arguments, const BStringList& requested,
 }
 
 
+// Takes out of an install or update job the packages already installed in a
+// version at least the repository's newest (see safeops::FindAlreadyCurrent:
+// pkgman can crash on them) and returns what to say about them, one line
+// each; empty when there are none. They go to *current.
+static BString
+TakeOutAlreadyCurrent(InstallJob* job, BStringList* current)
+{
+	VersionMap installed, homeInstalled, latest;
+	CollectInstalledVersions(&installed);
+	CollectInstalledVersions(&homeInstalled, true);
+	if (!ForEachRepositoryPackage(CollectLatestVersion, &latest))
+		LoadLatestFromVersionsJson(&latest);
+
+	safeops::NameVersionMap have, available;
+	std::vector<std::string> requested;
+	for (int32 i = 0; i < job->names.CountStrings(); i++) {
+		const BString& name = job->names.StringAt(i);
+		requested.push_back(name.String());
+		VersionMap::const_iterator found = installed.find(name);
+		if (found != installed.end())
+			have[name.String()] = found->second.ToString().String();
+		else if ((found = homeInstalled.find(name)) != homeInstalled.end())
+			have[name.String()] = found->second.ToString().String();
+		VersionMap::const_iterator best = latest.find(name);
+		if (best != latest.end())
+			available[name.String()] = best->second.ToString().String();
+	}
+
+	std::vector<safeops::CurrentPackage> already;
+	std::vector<std::string> remaining;
+	safeops::FindAlreadyCurrent(requested, have, available,
+		ComparePackageVersions, &already, &remaining);
+	BString text;
+	for (size_t i = 0; i < already.size(); i++) {
+		const safeops::CurrentPackage& package = already[i];
+		int32 index = job->names.IndexOf(BString(package.name.c_str()));
+		if (index < 0)
+			continue;
+		job->names.Remove(index);
+		if (index < job->versions.CountStrings())
+			job->versions.Remove(index);
+		if (index < job->repoUrls.CountStrings())
+			job->repoUrls.Remove(index);
+		current->Add(package.name.c_str());
+		if (text.Length() > 0)
+			text << "\n";
+		if (ComparePackageVersions(package.installed, package.available) > 0) {
+			text << TF3(kAlreadyNewer, package.name.c_str(), package.installed.c_str(),
+				package.available.c_str());
+		} else {
+			text << TF2(kAlreadySame, package.name.c_str(),
+				package.installed.c_str());
+		}
+	}
+	return text;
+}
+
+
 // Checks the signed repositories before a job installs anything (see
 // VerifySignedRepos). False, with *refusal, when they do not verify.
 static bool
 VerifyBeforeJob(const BMessenger& target, SignatureState* signature,
-	BString* refusal)
+	BString* refusal, bool* noOpenssl)
 {
 	SendLog(target, T(kSigChecking));
 	BString failedRepo, reason;
-	*signature = VerifySignedRepos(true, &failedRepo, &reason);
+	*signature = VerifySignedRepos(true, &failedRepo, &reason, noOpenssl);
 	if (*signature == kSignatureFailed) {
 		*refusal = TF2(kSigFailedAlert, failedRepo.String(), reason.String());
 		return false;
@@ -2290,6 +2424,21 @@ InstallThreadFunc(void* data)
 
 	BString refusal;
 	bool stopped = false;
+
+	// Packages already as new as the repository's are not handed to pkgman
+	// (see TakeOutAlreadyCurrent); when that leaves nothing, the job stops
+	// there and says so.
+	BStringList alreadyCurrent;
+	BString notice;
+	if (job->kind == kJobInstall || job->kind == kJobUpdate) {
+		notice = TakeOutAlreadyCurrent(job, &alreadyCurrent);
+		if (notice.Length() > 0)
+			SendLog(job->target, notice);
+		if (job->names.CountStrings() == 0)
+			stopped = true;
+	}
+	bool nothingLeft = stopped;
+
 	BString operands;
 	BString revertDir;
 	if (job->kind == kJobRevert) {
@@ -2318,8 +2467,9 @@ InstallThreadFunc(void* data)
 	// so for an update the signature is checked after that run, right
 	// before the real one, and again after it.
 	SignatureState signature = kSignatureNone;
+	bool noOpenssl = false;
 	if (!stopped && (job->kind == kJobInstall || job->kind == kJobRevert))
-		stopped = !VerifyBeforeJob(job->target, &signature, &refusal);
+		stopped = !VerifyBeforeJob(job->target, &signature, &refusal, &noOpenssl);
 
 	if (!stopped) {
 		BString planArgs(verb);
@@ -2329,7 +2479,7 @@ InstallThreadFunc(void* data)
 	}
 
 	if (!stopped && job->kind == kJobUpdate)
-		stopped = !VerifyBeforeJob(job->target, &signature, &refusal);
+		stopped = !VerifyBeforeJob(job->target, &signature, &refusal, &noOpenssl);
 
 	BString output;
 	if (!stopped) {
@@ -2402,11 +2552,25 @@ InstallThreadFunc(void* data)
 	BMessage done(kMsgOpDone);
 	for (int32 i = 0; i < job->names.CountStrings(); i++)
 		done.AddString("name", job->names.StringAt(i));
+	for (int32 i = 0; i < alreadyCurrent.CountStrings(); i++)
+		done.AddString("name", alreadyCurrent.StringAt(i));
 	done.AddInt32("kind", job->kind);
 	done.AddBool("success", success);
 	done.AddString("output", output);
 	done.AddString("refusal", refusal);
 	done.AddInt32("signature", signature);
+	done.AddBool("signoopenssl", noOpenssl);
+	if (notice.Length() > 0) {
+		// Nothing else to do: the status line says why (the one package's
+		// line, or "not changed").
+		if (nothingLeft) {
+			done.AddBool("unchanged", true);
+			if (alreadyCurrent.CountStrings() == 1)
+				done.AddString("status", notice);
+			notice << "\n\n" << T(kNothingChanged);
+		}
+		done.AddString("notice", notice);
+	}
 	job->target.SendMessage(&done);
 
 	delete job;
@@ -2730,6 +2894,10 @@ RefreshThreadFunc(void* data)
 	bool any = false;
 	BString mainList;
 	BString mainUrl = RepoURLForFamily(BString());
+	// Why the list could not be fetched: curl's exit status, for the main
+	// repository if it failed, else the first that did.
+	int failedStatus = 0;
+	BString failedUrl;
 	for (int32 i = 0; i < job->repoUrls->CountItems(); i++) {
 		const BString& url = *job->repoUrls->ItemAt(i);
 
@@ -2741,7 +2909,14 @@ RefreshThreadFunc(void* data)
 
 		BString listCmd("curl -fsS '");
 		listCmd << url << "/packages.txt' 2>/dev/null";
-		BString listing = RunCaptured(listCmd.String());
+		int status;
+		BString listing(safeops::Run(listCmd.String(), &status).c_str());
+		if (listing.Length() == 0 && status != 0
+				&& (failedStatus == 0 || url == mainUrl)) {
+			failedStatus = status;
+			failedUrl = url;
+			failedUrl << "/packages.txt";
+		}
 		if (url == mainUrl)
 			mainList = listing;
 		if (listing.Length() > 0) {
@@ -2773,6 +2948,8 @@ RefreshThreadFunc(void* data)
 	LoadBundles(mainList, &done);
 
 	done.AddBool("success", any);
+	if (!any && failedStatus != 0)
+		done.AddString("problem", DescribeCurlFailure(failedStatus, failedUrl));
 	job->target.SendMessage(&done);
 
 	delete job->repoUrls;
@@ -3321,7 +3498,12 @@ private:
 		bool success = false;
 		message->FindBool("success", &success);
 		if (!success) {
-			fStatus->SetText(T(kCouldNotReach));
+			BString problem;
+			if (message->FindString("problem", &problem) == B_OK
+					&& problem.Length() > 0)
+				fStatus->SetText(TF(kCouldNotReachBecause, problem.String()).String());
+			else
+				fStatus->SetText(T(kCouldNotReach));
 			return;
 		}
 
@@ -3489,7 +3671,10 @@ private:
 			return;
 		}
 		bool verified = state == kSignatureVerified;
-		fSignatureView->SetText(T(verified ? kSigVerified : kSigFailed));
+		bool noOpenssl = false;
+		message->FindBool("signoopenssl", &noOpenssl);
+		fSignatureView->SetText(T(verified ? kSigVerified
+			: (noOpenssl ? kSigNoOpenssl : kSigFailed)));
 		fSignatureView->SetHighColor(verified
 			? ui_color(B_PANEL_TEXT_COLOR) : MakeColor(198, 40, 40));
 		BString detail;
@@ -3819,9 +4004,15 @@ private:
 				: (kind == kJobUpdate ? kUpdatedDone : kRevertedDone)));
 		BString refusal;
 		message->FindString("refusal", &refusal);
-		if (refusal.Length() > 0)
+		bool unchanged = false;
+		message->FindBool("unchanged", &unchanged);
+		if (refusal.Length() > 0 || unchanged)
 			key = kStopped;
-		fStatus->SetText(TF(key, fJobLabel.String()).String());
+		BString statusText;
+		if (message->FindString("status", &statusText) == B_OK)
+			fStatus->SetText(statusText.String());
+		else
+			fStatus->SetText(TF(key, fJobLabel.String()).String());
 
 		int32 signature = kSignatureNone;
 		if (message->FindInt32("signature", &signature) == B_OK
@@ -3837,6 +4028,15 @@ private:
 			BAlert* alert = new BAlert(T(kWindowTitle), refusal.String(),
 				T(kOKButton), NULL, NULL, B_WIDTH_AS_USUAL, B_STOP_ALERT);
 			alert->Go(NULL);
+		} else {
+			// Packages left alone because they are already current.
+			BString notice;
+			if (message->FindString("notice", &notice) == B_OK
+					&& notice.Length() > 0) {
+				BAlert* alert = new BAlert(T(kWindowTitle), notice.String(),
+					T(kOKButton), NULL, NULL, B_WIDTH_AS_USUAL, B_INFO_ALERT);
+				alert->Go(NULL);
+			}
 		}
 
 		// Installed versions changed: re-read them (no pkgman refresh).

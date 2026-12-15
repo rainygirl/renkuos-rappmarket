@@ -280,13 +280,115 @@ TestPlan()
 
 
 static void
+TestCurlExit()
+{
+	Check(ClassifyCurlExit(0) == kFetchOK, "curl 0: fine");
+	Check(ClassifyCurlExit(127) == kFetchNoCurl, "exit 127: no curl");
+	Check(ClassifyCurlExit(126) == kFetchNoCurl, "exit 126: curl cannot run");
+	Check(ClassifyCurlExit(6) == kFetchDNS, "curl 6: DNS");
+	Check(ClassifyCurlExit(7) == kFetchNetwork, "curl 7: no connection");
+	Check(ClassifyCurlExit(28) == kFetchNetwork, "curl 28: timeout");
+	Check(ClassifyCurlExit(35) == kFetchTLS && ClassifyCurlExit(51) == kFetchTLS
+		&& ClassifyCurlExit(58) == kFetchTLS && ClassifyCurlExit(60) == kFetchTLS
+		&& ClassifyCurlExit(77) == kFetchTLS, "curl 35/51/58/60/77: TLS");
+	Check(ClassifyCurlExit(22) == kFetchHTTP, "curl 22: HTTP error");
+	Check(ClassifyCurlFailure(56, "404") == kFetchHTTP
+		&& ClassifyCurlFailure(56, "000") == kFetchNetwork
+		&& ClassifyCurlFailure(22, "") == kFetchHTTP
+		&& ClassifyCurlFailure(6, "") == kFetchDNS,
+		"curl 56 with a 404 answer: HTTP; without one: network");
+	Check(ClassifyCurlExit(3) == kFetchOther && ClassifyCurlExit(-1) == kFetchOther,
+		"curl 3 / killed: other");
+
+	// What the shell really reports.
+	int status;
+	Run("no-such-command-rappmarket -fsS https://example.invalid/ 2>/dev/null", &status);
+	Check(ClassifyCurlExit(status) == kFetchNoCurl, "a command not in PATH: no curl");
+	Check(HaveCommand("sh") && !HaveCommand("no-such-command-rappmarket"),
+		"HaveCommand");
+	Run("curl -fsS -m 30 https://no-such-host.invalid/packages.txt >/dev/null 2>&1",
+		&status);
+	Check(ClassifyCurlExit(status) == kFetchDNS, "unknown host name: DNS");
+}
+
+
+static void
+TestPlanRun()
+{
+	Plan plan;
+	ParsePkgmanPlan("The following changes will be made:\n  in system:\n"
+		"    install package rtiler-1.0-1 from repository R\n"
+		"Continue? [yes/no] (yes) : \n", &plan);
+	Check(plan.asked && ClassifyPlanRun(plan, 1) == kPlanListed,
+		"plan answered \"n\" (exit 1): listed");
+
+	// pkgman aborted (bash: 128 + SIGABRT) before it printed anything.
+	ParsePkgmanPlan("", &plan);
+	Check(ClassifyPlanRun(plan, 134) == kPlanCrashed, "Abort, no output: crashed");
+	Check(ClassifyPlanRun(plan, -1) == kPlanCrashed, "shell killed: crashed");
+	ParsePkgmanPlan("100% repository done\n", &plan);
+	Check(ClassifyPlanRun(plan, 134) == kPlanCrashed, "Abort after progress: crashed");
+
+	// Killed halfway through the list: not trusted.
+	ParsePkgmanPlan("The following changes will be made:\n  in system:\n"
+		"    install package rtiler-1.0-1 from repository R\n", &plan);
+	Check(plan.found && !plan.asked && ClassifyPlanRun(plan, 139) == kPlanCrashed,
+		"list cut short by a signal: crashed");
+
+	ParsePkgmanPlan("Nothing to do.\n", &plan);
+	Check(ClassifyPlanRun(plan, 0) == kPlanNothingToDo, "nothing to do");
+	ParsePkgmanPlan("Encountered problems:\nproblem 1: nothing provides lib>=2\n", &plan);
+	Check(ClassifyPlanRun(plan, 1) == kPlanNone, "problems, exit 1: no plan");
+	ParsePkgmanPlan("", &plan);
+	Check(ClassifyPlanRun(plan, 1) == kPlanNone, "no output, exit 1: no plan");
+}
+
+
+static void
+TestAlreadyCurrent()
+{
+	NameVersionMap installed, available;
+	installed["koreanime"] = "1.2.0-1";
+	available["koreanime"] = "1.1.1-1";
+	installed["rtiler"] = "1.0-1";
+	available["rtiler"] = "1.0-1";
+	installed["rmemo"] = "1.0-1";
+	available["rmemo"] = "1.1-1";
+	available["rsmb"] = "2.0-1";       // not installed
+	installed["localonly"] = "3.0-1";  // not in the repository
+
+	std::vector<std::string> requested;
+	requested.push_back("koreanime");
+	requested.push_back("rtiler");
+	requested.push_back("rmemo");
+	requested.push_back("rsmb");
+	requested.push_back("localonly");
+	std::vector<CurrentPackage> current;
+	std::vector<std::string> remaining;
+	FindAlreadyCurrent(requested, installed, available, CompareVersions,
+		&current, &remaining);
+	Check(current.size() == 2 && current[0].name == "koreanime"
+		&& current[0].installed == "1.2.0-1" && current[0].available == "1.1.1-1"
+		&& current[1].name == "rtiler",
+		"installed newer than / same as the repository: taken out");
+	Check(remaining.size() == 3 && remaining[0] == "rmemo" && remaining[1] == "rsmb"
+		&& remaining[2] == "localonly",
+		"older, not installed, or not in the repository: left to pkgman");
+	Check(CompareVersions("1.10.0-1", "1.9.9-1") > 0, "1.10.0 is newer than 1.9.9");
+}
+
+
+static void
 TestFetch(const std::string& baseURL)
 {
 	SignedSums sums;
 	Check(FetchSignedSums(baseURL, &sums) == kSignatureOK && sums.count("repo") >= 1,
 		"FetchSignedSums on the live repository");
-	Check(FetchSignedSums(baseURL + "/no-such-dir", &sums) == kSignatureDownloadFailed,
-		"FetchSignedSums where there is no list: download failure");
+	int curlStatus = -2;
+	Check(FetchSignedSums(baseURL + "/no-such-dir", &sums, &curlStatus)
+			== kSignatureDownloadFailed && MayBeHttpError(curlStatus)
+			&& ClassifyCurlFailure(curlStatus, "404") == kFetchHTTP,
+		"FetchSignedSums where there is no list: download failure, HTTP error");
 }
 
 
@@ -302,6 +404,9 @@ main(int argc, char** argv)
 	TestSumsParsing();
 	TestRepoURL();
 	TestPlan();
+	TestPlanRun();
+	TestCurlExit();
+	TestAlreadyCurrent();
 	TestSignature(argv[1]);
 	TestFiles(argv[1]);
 	printf(sFailures == 0 ? "== PASS\n" : "== FAIL (%d)\n", sFailures);
