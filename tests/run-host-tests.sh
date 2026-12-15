@@ -5,12 +5,18 @@
 #   tests/run-host-tests.sh [arm64|x86_64|x86_gcc2]
 #
 # Needs curl and an openssl that does Ed25519 (OpenSSL 3 or later).
+#
+# First, offline: tests/doctor_test.cpp (DoctorReport.h, the System check
+# window's reading of renku-doctor's output) against tests/fixtures/doctor/.
 set -e
 REPO="${1:-arm64}"
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
 BASE="https://pkgman.rainygirl.com/$REPO"
 W="$(mktemp -d "${TMPDIR:-/tmp}/rappmarket-test.XXXXXX")"
 trap 'rm -rf "$W"' EXIT
+
+c++ -std=c++98 -Wall -Wextra -o "$W/doctor_test" "$HERE/tests/doctor_test.cpp"
+"$W/doctor_test" "$HERE/tests/fixtures/doctor"
 
 mkdir "$W/files"
 curl -fsS -o "$W/files/SHA256SUMS" "$BASE/SHA256SUMS"

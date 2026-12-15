@@ -12,6 +12,7 @@
 #include <Autolock.h>
 #include <Bitmap.h>
 #include <Button.h>
+#include <CheckBox.h>
 #include <Directory.h>
 #include <GroupView.h>
 #include <IconUtils.h>
@@ -52,9 +53,12 @@
 #include <package/RepositoryCache.h>
 
 #include <dlfcn.h>
+#include <errno.h>
+#include <fcntl.h>
 #include <signal.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
+#include <unistd.h>
 
 using BPackageKit::BPackageInfo;
 using BPackageKit::BPackageInfoSet;
@@ -75,6 +79,7 @@ using BPackageKit::BRepositoryCache;
 #include <set>
 #include <vector>
 
+#include "DoctorReport.h"
 #include "SafeOps.h"
 #include "Strings.h"
 using namespace rappmarket;
@@ -284,6 +289,16 @@ static const uint32 kMsgHistoryRevert = 'RHRv';
 static const uint32 kMsgHistoryRevertConfirm = 'RHRC';
 static const uint32 kMsgChangelogDone = 'RClD';
 static const uint32 kMsgScreenshotDone = 'RScD';
+static const uint32 kMsgShowDoctor = 'RDoc';
+static const uint32 kMsgDoctorRun = 'RDRn';
+static const uint32 kMsgDoctorLine = 'RDLn';
+static const uint32 kMsgDoctorDone = 'RDDn';
+static const uint32 kMsgDoctorSelect = 'RDSl';
+static const uint32 kMsgDoctorFix = 'RDFx';
+static const uint32 kMsgDoctorFixConfirm = 'RDFC';
+static const uint32 kMsgDoctorIgnore = 'RDIg';
+static const uint32 kMsgDoctorIgnoreConfirm = 'RDIC';
+static const uint32 kMsgDoctorActivate = 'RDAc';
 
 // What a pkgman job does (InstallJob::kind, PackageItem's busy state).
 // kJobRevert installs an older package file the system kept (see
@@ -4330,6 +4345,871 @@ private:
 	BString fDetail;
 };
 
+// ---------------------------------------------------------------------------
+// System check: renku-doctor, the package health check this package
+// installs as /boot/system/bin/renku-doctor, run in the background and read
+// line by line (DoctorReport.h). Its findings are listed by severity, each
+// with the doctor's own hint; "Clean up..." runs renku-doctor --fix (it
+// MOVES, never deletes, with a restore.sh beside what it moved) after an
+// alert listing what it would move, and "Ignore..." adds a warning the
+// doctor's keep list supports to that list.
+//
+//   RAPPMARKET_DOCTOR        the doctor to run instead of the installed one
+//   RAPPMARKET_DOCTOR_DUMP   print the parsed list to stdout after each run
+//   RENKU_DOCTOR_HOME        (the doctor's own) home it checks; the keep
+//                            list "Ignore..." writes follows it
+
+// The doctor, or "" when there is none.
+static BString
+FindDoctor()
+{
+	const char* override = getenv("RAPPMARKET_DOCTOR");
+	if (override != NULL && override[0] != '\0') {
+		BEntry entry(override);
+		return entry.IsFile() ? BString(override) : BString();
+	}
+	static const directory_which kDirs[] = {
+		B_SYSTEM_BIN_DIRECTORY, B_SYSTEM_NONPACKAGED_BIN_DIRECTORY,
+		B_USER_BIN_DIRECTORY, B_USER_NONPACKAGED_BIN_DIRECTORY
+	};
+	for (size_t i = 0; i < sizeof(kDirs) / sizeof(kDirs[0]); i++) {
+		BPath path;
+		if (find_directory(kDirs[i], &path) != B_OK)
+			continue;
+		path.Append("renku-doctor");
+		BEntry entry(path.Path());
+		if (entry.IsFile())
+			return BString(path.Path());
+	}
+	// An x86 build on the gcc2 hybrid may be told bin/x86; the package puts
+	// the doctor in the primary bin.
+	static const char* const kPaths[] = {
+		"/boot/system/bin/renku-doctor",
+		"/boot/system/non-packaged/bin/renku-doctor",
+		"/boot/home/config/bin/renku-doctor",
+		"/boot/home/config/non-packaged/bin/renku-doctor"
+	};
+	for (size_t i = 0; i < sizeof(kPaths) / sizeof(kPaths[0]); i++) {
+		BEntry entry(kPaths[i]);
+		if (entry.IsFile())
+			return BString(kPaths[i]);
+	}
+	return BString();
+}
+
+
+// The home the doctor checks, as it works it out (RENKU_DOCTOR_HOME, else
+// /boot/home), and its keep list there.
+static BString
+DoctorHome()
+{
+	const char* home = getenv("RENKU_DOCTOR_HOME");
+	if (home != NULL && home[0] != '\0')
+		return BString(home);
+	return BString("/boot/home");
+}
+
+static BString
+DoctorKeepPath()
+{
+	BString path(DoctorHome());
+	path << "/config/settings/renku-doctor/keep";
+	return path;
+}
+
+
+struct DoctorJob {
+	BMessenger target;
+	BString path;
+	bool quick;
+	bool fix;
+	int32 run;
+};
+
+// Runs the doctor with its output on a pipe and sends each line as a
+// kMsgDoctorLine, then kMsgDoctorDone with its exit status. The doctor
+// ignores SIGPIPE (set before exec, the shell cannot undo it): if R
+// AppMarket quits while --fix is moving files, it still finishes them and
+// writes each restore.sh line.
+static status_t
+DoctorThreadFunc(void* data)
+{
+	DoctorJob* job = (DoctorJob*)data;
+	int status = -1;
+	bool started = false;
+	int fds[2];
+	if (pipe(fds) == 0) {
+		const char* argv[6];
+		int n = 0;
+		argv[n++] = "sh";
+		argv[n++] = job->path.String();
+		if (job->quick)
+			argv[n++] = "--quick";
+		if (job->fix) {
+			argv[n++] = "--fix";
+			argv[n++] = "--yes";
+		}
+		argv[n] = NULL;
+		pid_t pid = fork();
+		if (pid == 0) {
+			signal(SIGPIPE, SIG_IGN);
+			int null = open("/dev/null", O_RDONLY);
+			if (null >= 0)
+				dup2(null, 0);
+			dup2(fds[1], 1);
+			dup2(fds[1], 2);
+			close(fds[0]);
+			close(fds[1]);
+			execv("/bin/sh", (char* const*)argv);
+			_exit(127);
+		}
+		close(fds[1]);
+		if (pid > 0) {
+			started = true;
+			FILE* in = fdopen(fds[0], "r");
+			if (in != NULL) {
+				BString line;
+				char buffer[1024];
+				while (fgets(buffer, sizeof(buffer), in) != NULL) {
+					size_t length = strlen(buffer);
+					bool complete = length > 0 && buffer[length - 1] == '\n';
+					if (complete)
+						buffer[--length] = '\0';
+					line << buffer;
+					if (!complete)
+						continue;
+					BMessage message(kMsgDoctorLine);
+					message.AddInt32("run", job->run);
+					message.AddString("line", line);
+					job->target.SendMessage(&message);
+					line = "";
+				}
+				if (line.Length() > 0) {
+					BMessage message(kMsgDoctorLine);
+					message.AddInt32("run", job->run);
+					message.AddString("line", line);
+					job->target.SendMessage(&message);
+				}
+				fclose(in);
+			} else
+				close(fds[0]);
+			int wstatus = 0;
+			while (waitpid(pid, &wstatus, 0) < 0 && errno == EINTR)
+				;
+			if (WIFEXITED(wstatus))
+				status = WEXITSTATUS(wstatus);
+		} else
+			close(fds[0]);
+	}
+	BMessage done(kMsgDoctorDone);
+	done.AddInt32("run", job->run);
+	done.AddInt32("status", status);
+	done.AddBool("started", started);
+	done.AddBool("fix", job->fix);
+	job->target.SendMessage(&done);
+	delete job;
+	return B_OK;
+}
+
+
+static rgb_color
+DoctorSeverityColor(doctor::Severity severity)
+{
+	switch (severity) {
+		case doctor::kFail: return MakeColor(198, 40, 40);
+		case doctor::kWarn: return MakeColor(245, 124, 0);
+		case doctor::kInfo: return MakeColor(33, 110, 200);
+		case doctor::kOK: return MakeColor(56, 142, 60);
+		default: return MakeColor(140, 140, 140);
+	}
+}
+
+static const char*
+DoctorSeverityTag(doctor::Severity severity)
+{
+	switch (severity) {
+		case doctor::kFail: return "FAIL";
+		case doctor::kWarn: return "WARN";
+		case doctor::kInfo: return "INFO";
+		case doctor::kOK: return "OK";
+		default: return "SKIP";
+	}
+}
+
+static BString
+DoctorGroupHeading(doctor::Severity severity, int count)
+{
+	static const StringKey kKeys[doctor::kSeverityCount] = {
+		kDoctorGroupFail, kDoctorGroupWarn, kDoctorGroupInfo, kDoctorGroupSkip,
+		kDoctorGroupOK
+	};
+	return TFInt(kKeys[severity], count);
+}
+
+
+// A row of the System check list: a severity group's heading, or one
+// finding -- its icon (a red circle, an orange triangle, a blue "i", a green
+// check, a grey dash), its text, and its first hint under it.
+class DoctorRow : public BListItem {
+public:
+	DoctorRow(const BString& heading)
+		:
+		fHeading(true),
+		fIndex(-1),
+		fSeverity(doctor::kInfo),
+		fText(heading)
+	{
+	}
+
+	DoctorRow(const doctor::Item& item, int32 index)
+		:
+		fHeading(false),
+		fIndex(index),
+		fSeverity(item.severity),
+		fText(item.text.c_str())
+	{
+		if (!item.hints.empty()) {
+			fHint = "\xe2\x86\x92 ";	// U+2192 RIGHTWARDS ARROW
+			fHint << item.hints[0].c_str();
+		}
+	}
+
+	bool IsHeading() const { return fHeading; }
+	const BString& Text() const { return fText; }
+	int32 Index() const { return fIndex; }
+
+	void Update(BView* owner, const BFont* font)
+	{
+		BListItem::Update(owner, font);
+		font_height fh;
+		font->GetHeight(&fh);
+		float line = ceilf(fh.ascent + fh.descent + fh.leading);
+		float height = line + Px(6);
+		if (fHint.Length() > 0)
+			height += ceilf(line * 0.85f) + Px(1);
+		SetHeight(height);
+	}
+
+	void DrawItem(BView* owner, BRect frame, bool complete)
+	{
+		rgb_color listBackground = ui_color(B_LIST_BACKGROUND_COLOR);
+		rgb_color background = IsSelected() && !fHeading
+			? ui_color(B_LIST_SELECTED_BACKGROUND_COLOR)
+			: fHeading ? tint_color(listBackground, B_DARKEN_1_TINT) : listBackground;
+		rgb_color text = IsSelected() && !fHeading
+			? ui_color(B_LIST_SELECTED_ITEM_TEXT_COLOR)
+			: ui_color(B_LIST_ITEM_TEXT_COLOR);
+		owner->SetLowColor(background);
+		owner->SetHighColor(background);
+		owner->FillRect(frame);
+
+		BFont font;
+		owner->GetFont(&font);
+		font_height fh;
+		font.GetHeight(&fh);
+		float baseline = frame.top + Px(3) + ceilf(fh.ascent);
+
+		if (fHeading) {
+			BFont bold(font);
+			bold.SetFace(B_BOLD_FACE);
+			owner->SetFont(&bold);
+			owner->SetHighColor(text);
+			BString shown(fText);
+			owner->TruncateString(&shown, B_TRUNCATE_END, frame.Width() - Px(12));
+			owner->DrawString(shown.String(), BPoint(frame.left + Px(6), baseline));
+			owner->SetFont(&font);
+			return;
+		}
+
+		float size = ceilf(fh.ascent + fh.descent);
+		BRect icon(frame.left + Px(8), frame.top + Px(3), frame.left + Px(8) + size,
+			frame.top + Px(3) + size);
+		_DrawIcon(owner, icon, background);
+
+		float textX = icon.right + Px(8);
+		owner->SetHighColor(text);
+		BString shown(fText);
+		owner->TruncateString(&shown, B_TRUNCATE_MIDDLE, frame.right - textX - Px(6));
+		owner->DrawString(shown.String(), BPoint(textX, baseline));
+
+		if (fHint.Length() > 0) {
+			BFont small(font);
+			small.SetSize(font.Size() * 0.85f);
+			font_height sfh;
+			small.GetHeight(&sfh);
+			owner->SetFont(&small);
+			owner->SetHighColor(IsSelected() ? text
+				: tint_color(ui_color(B_LIST_ITEM_TEXT_COLOR), B_LIGHTEN_1_TINT));
+			BString hint(fHint);
+			owner->TruncateString(&hint, B_TRUNCATE_END, frame.right - textX - Px(6));
+			owner->DrawString(hint.String(), BPoint(textX,
+				baseline + ceilf(fh.descent + fh.leading) + Px(1) + ceilf(sfh.ascent)));
+			owner->SetFont(&font);
+		}
+	}
+
+private:
+	void _DrawIcon(BView* owner, BRect icon, rgb_color background)
+	{
+		rgb_color color = DoctorSeverityColor(fSeverity);
+		rgb_color white = MakeColor(255, 255, 255);
+		owner->SetHighColor(color);
+		if (fSeverity == doctor::kWarn)
+			owner->FillTriangle(BPoint(icon.left + icon.Width() / 2, icon.top),
+				BPoint(icon.right, icon.bottom), BPoint(icon.left, icon.bottom));
+		else
+			owner->FillEllipse(icon);
+
+		float cx = icon.left + icon.Width() / 2;
+		float pen = std::max(1.0f, roundf(icon.Width() / 8));
+		float oldPen = owner->PenSize();
+		owner->SetPenSize(pen);
+		owner->SetHighColor(white);
+		switch (fSeverity) {
+			case doctor::kFail:
+			case doctor::kWarn:
+			{
+				float top = icon.top + icon.Height() * (fSeverity == doctor::kWarn ? 0.35f : 0.22f);
+				owner->StrokeLine(BPoint(cx, top), BPoint(cx, icon.top + icon.Height() * 0.62f));
+				owner->FillEllipse(BPoint(cx, icon.top + icon.Height() * 0.8f), pen * 0.7f,
+					pen * 0.7f);
+				break;
+			}
+			case doctor::kInfo:
+				owner->FillEllipse(BPoint(cx, icon.top + icon.Height() * 0.25f), pen * 0.7f,
+					pen * 0.7f);
+				owner->StrokeLine(BPoint(cx, icon.top + icon.Height() * 0.45f),
+					BPoint(cx, icon.top + icon.Height() * 0.78f));
+				break;
+			case doctor::kOK:
+				owner->StrokeLine(BPoint(icon.left + icon.Width() * 0.25f,
+						icon.top + icon.Height() * 0.52f),
+					BPoint(icon.left + icon.Width() * 0.43f, icon.top + icon.Height() * 0.7f));
+				owner->StrokeLine(BPoint(icon.left + icon.Width() * 0.43f,
+						icon.top + icon.Height() * 0.7f),
+					BPoint(icon.left + icon.Width() * 0.76f, icon.top + icon.Height() * 0.3f));
+				break;
+			default:
+				owner->StrokeLine(BPoint(icon.left + icon.Width() * 0.28f,
+						icon.top + icon.Height() / 2),
+					BPoint(icon.left + icon.Width() * 0.72f, icon.top + icon.Height() / 2));
+				break;
+		}
+		owner->SetPenSize(oldPen);
+		owner->SetLowColor(background);
+	}
+
+	bool fHeading;
+	int32 fIndex;
+	doctor::Severity fSeverity;
+	BString fText;
+	BString fHint;
+};
+
+
+class DoctorWindow : public BWindow {
+public:
+	DoctorWindow(BRect frame)
+		:
+		BWindow(frame, T(kDoctorWindowTitle), B_TITLED_WINDOW,
+			B_ASYNCHRONOUS_CONTROLS | B_AUTO_UPDATE_SIZE_LIMITS),
+		fRun(0),
+		fStatus(-1),
+		fBusy(false),
+		fFixing(false),
+		fLastQuick(false),
+		fDump(getenv("RAPPMARKET_DOCTOR_DUMP") != NULL)
+	{
+		fSummary = new StatusTextView("doctor-summary", "");
+		BFont bold(be_bold_font);
+		fSummary->SetFont(&bold);
+
+		fList = new BListView("doctor-list", B_SINGLE_SELECTION_LIST);
+		fList->SetSelectionMessage(new BMessage(kMsgDoctorSelect));
+		BScrollView* listScroll = new BScrollView("doctor-scroll", fList, 0, false, true);
+		listScroll->SetExplicitMinSize(BSize(Px(360), Px(160)));
+
+		fDetail = new BTextView("doctor-detail");
+		fDetail->MakeEditable(false);
+		fDetail->SetWordWrap(true);
+		fDetail->SetInsets(4, 4, 4, 4);
+		fDetail->SetViewUIColor(B_PANEL_BACKGROUND_COLOR);
+		BScrollView* detailScroll = new BScrollView("doctor-detail-scroll", fDetail, 0,
+			false, true, B_FANCY_BORDER);
+		detailScroll->SetExplicitMinSize(BSize(B_SIZE_UNSET, Px(96)));
+		detailScroll->SetExplicitMaxSize(BSize(B_SIZE_UNLIMITED, Px(96)));
+
+		fQuickBox = new BCheckBox("doctor-quick", T(kDoctorQuick), NULL);
+		fIgnoreButton = new BButton("doctor-ignore", T(kDoctorIgnoreButton),
+			new BMessage(kMsgDoctorIgnore));
+		fFixButton = new BButton("doctor-fix", T(kDoctorFixButton),
+			new BMessage(kMsgDoctorFix));
+		fRunButton = new BButton("doctor-run", T(kDoctorRunButton),
+			new BMessage(kMsgDoctorRun));
+
+		BLayoutBuilder::Group<>(this, B_VERTICAL, Px(8))
+			.SetInsets(Px(10))
+			.Add(fSummary)
+			.Add(listScroll, 1)
+			.Add(detailScroll)
+			.AddGroup(B_HORIZONTAL, Px(8))
+				.Add(fQuickBox)
+				.AddGlue()
+				.Add(fIgnoreButton)
+				.Add(fFixButton)
+				.Add(fRunButton)
+			.End();
+
+		_UpdateButtons();
+		PostMessage(kMsgDoctorRun);
+	}
+
+	~DoctorWindow()
+	{
+		_ClearList();
+	}
+
+	void MessageReceived(BMessage* message)
+	{
+		switch (message->what) {
+			case kMsgDoctorRun:
+				_Start(false);
+				break;
+
+			case kMsgDoctorLine:
+			{
+				int32 run = -1;
+				BString line;
+				if (message->FindInt32("run", &run) != B_OK || run != fRun
+						|| message->FindString("line", &line) != B_OK)
+					break;
+				if (fFixing) {
+					doctor::ParseLine(line.String(), &fFixReport);
+					break;
+				}
+				size_t before = fReport.items.size();
+				doctor::ParseLine(line.String(), &fReport);
+				if (fReport.items.size() != before) {
+					_RebuildList();
+					fSummary->SetText(TFInt(kDoctorChecking,
+						(int)fReport.items.size()).String());
+				}
+				break;
+			}
+
+			case kMsgDoctorDone:
+			{
+				int32 run = -1, status = -1;
+				bool started = false;
+				message->FindInt32("run", &run);
+				message->FindInt32("status", &status);
+				message->FindBool("started", &started);
+				if (run != fRun)
+					break;
+				fBusy = false;
+				bool wasFix = fFixing;
+				if (fFixing) {
+					fFixing = false;
+					_FixDone(status);
+				} else {
+					fStatus = started ? status : -1;
+					_RebuildList();
+					_ShowSummary();
+					_ShowSelected();
+				}
+				_UpdateButtons();
+				if (!wasFix)
+					_Dump();
+				break;
+			}
+
+			case kMsgDoctorSelect:
+				_ShowSelected();
+				_UpdateButtons();
+				break;
+
+			case kMsgDoctorFix:
+				_AskFix();
+				break;
+
+			case kMsgDoctorFixConfirm:
+			{
+				int32 which = -1;
+				if (message->FindInt32("which", &which) == B_OK && which == 1)
+					_Start(true);
+				break;
+			}
+
+			case kMsgDoctorIgnore:
+				_AskIgnore();
+				break;
+
+			case kMsgDoctorActivate:
+				Activate();
+				break;
+
+			case kMsgDoctorIgnoreConfirm:
+			{
+				int32 which = -1;
+				BString key;
+				if (message->FindInt32("which", &which) != B_OK || which != 1
+						|| message->FindString("key", &key) != B_OK)
+					break;
+				_Ignore(key);
+				break;
+			}
+
+			default:
+				BWindow::MessageReceived(message);
+		}
+	}
+
+private:
+	// A check (fix false) or renku-doctor --quick --fix --yes, which runs
+	// the checks again first: --quick, since what it moves does not depend
+	// on the slow dependency check.
+	void _Start(bool fix)
+	{
+		if (fBusy)
+			return;
+		fDoctor = FindDoctor();
+		fRun++;
+		if (fDoctor.Length() == 0) {
+			fReport = doctor::Report();
+			fStatus = -1;
+			_RebuildList();
+			fSummary->SetText(T(kDoctorWindowTitle));
+			fDetail->SetText(T(kDoctorMissing));
+			_UpdateButtons();
+			if (fDump) {
+				printf("doctor-dump: renku-doctor not found\n");
+				fflush(stdout);
+			}
+			return;
+		}
+		DoctorJob* job = new DoctorJob;
+		job->target = BMessenger(this);
+		job->path = fDoctor;
+		job->quick = fix || fQuickBox->Value() == B_CONTROL_ON;
+		job->fix = fix;
+		job->run = fRun;
+		thread_id thread = spawn_thread(DoctorThreadFunc, "renku-doctor",
+			B_LOW_PRIORITY, job);
+		if (thread < 0) {
+			delete job;
+			return;
+		}
+		fBusy = true;
+		fFixing = fix;
+		if (fix) {
+			fFixReport = doctor::Report();
+			fSummary->SetText(T(kDoctorCleaning));
+		} else {
+			fLastQuick = job->quick;
+			fReport = doctor::Report();
+			_RebuildList();
+			fSummary->SetText(TFInt(kDoctorChecking, 0).String());
+			if (fFixResult.Length() == 0)
+				fDetail->SetText("");
+		}
+		_UpdateButtons();
+		resume_thread(thread);
+	}
+
+	void _ClearList()
+	{
+		for (int32 i = fList->CountItems() - 1; i >= 0; i--)
+			delete fList->RemoveItem(i);
+	}
+
+	void _RebuildList()
+	{
+		int32 selectedIndex = -1;
+		DoctorRow* selected = (DoctorRow*)fList->ItemAt(fList->CurrentSelection());
+		if (selected != NULL)
+			selectedIndex = selected->Index();
+		_ClearList();
+		int32 select = -1;
+		for (int s = 0; s < doctor::kSeverityCount; s++) {
+			doctor::Severity severity = (doctor::Severity)s;
+			int count = doctor::CountSeverity(fReport, severity);
+			if (count == 0)
+				continue;
+			fList->AddItem(new DoctorRow(DoctorGroupHeading(severity, count)));
+			for (size_t i = 0; i < fReport.items.size(); i++) {
+				if (fReport.items[i].severity != severity)
+					continue;
+				if ((int32)i == selectedIndex)
+					select = fList->CountItems();
+				fList->AddItem(new DoctorRow(fReport.items[i], (int32)i));
+			}
+		}
+		if (select >= 0)
+			fList->Select(select);
+	}
+
+	const doctor::Item* _SelectedItem()
+	{
+		DoctorRow* row = (DoctorRow*)fList->ItemAt(fList->CurrentSelection());
+		if (row == NULL || row->IsHeading() || row->Index() < 0
+				|| row->Index() >= (int32)fReport.items.size())
+			return NULL;
+		return &fReport.items[row->Index()];
+	}
+
+	void _ShowSummary()
+	{
+		BString summary;
+		if (fDoctor.Length() == 0)
+			summary = T(kDoctorWindowTitle);
+		else if (!fReport.finished)
+			summary = TFInt(kDoctorStopped, fStatus);
+		else {
+			if (fReport.fails == 0 && fReport.warns == 0)
+				summary = T(kDoctorAllClear);
+			else
+				summary = TFInt2(kDoctorSummary, fReport.fails, fReport.warns);
+			if (fLastQuick)
+				summary << T(kDoctorQuickNote);
+		}
+		fSummary->SetText(summary.String());
+		BString detail(fReport.header.c_str());
+		if (detail.Length() > 0)
+			detail.Prepend("renku-doctor: ");
+		detail << (detail.Length() > 0 ? "\n" : "") << fDoctor;
+		fSummary->SetDetail(detail.String());
+	}
+
+	void _ShowSelected()
+	{
+		const doctor::Item* item = _SelectedItem();
+		if (item == NULL) {
+			BString text;
+			if (fDoctor.Length() == 0)
+				text = T(kDoctorMissing);
+			else {
+				if (fFixResult.Length() > 0)
+					text << fFixResult << "\n\n";
+				if (!fBusy && !fReport.items.empty())
+					text << T(kDoctorSelectHint);
+				if (!fBusy && !fReport.other.empty()) {
+					text << "\n\n" << T(kDoctorOutput);
+					for (size_t i = 0; i < fReport.other.size(); i++)
+						text << "\n" << fReport.other[i].c_str();
+				}
+			}
+			fDetail->SetText(text.String());
+			return;
+		}
+		BString text(DoctorSeverityTag(item->severity));
+		text << "  " << item->text.c_str();
+		if (!item->section.empty())
+			text << "\n" << TF(kDoctorSection, item->section.c_str());
+		if (!item->hints.empty()) {
+			text << "\n\n" << T(kDoctorWhatToDo);
+			for (size_t i = 0; i < item->hints.size(); i++)
+				text << "\n\xe2\x80\xa2 " << item->hints[i].c_str();
+		}
+		if (item->severity == doctor::kWarn && !item->keepKey.empty())
+			text << "\n\n" << TF(kDoctorCanIgnore, item->keepKey.c_str());
+		if (item->fix != doctor::kFixNone && !item->fixRefused)
+			text << "\n\n" << T(kDoctorCanFix);
+		fDetail->SetText(text.String());
+	}
+
+	void _UpdateButtons()
+	{
+		bool idle = !fBusy;
+		fRunButton->SetEnabled(idle);
+		fQuickBox->SetEnabled(idle);
+		std::vector<size_t> candidates;
+		doctor::FixCandidates(fReport, &candidates);
+		fFixButton->SetEnabled(idle && fDoctor.Length() > 0 && fReport.finished
+			&& !candidates.empty());
+		const doctor::Item* item = _SelectedItem();
+		fIgnoreButton->SetEnabled(idle && fDoctor.Length() > 0 && item != NULL
+			&& item->severity == doctor::kWarn && doctor::ValidKeepKey(item->keepKey));
+	}
+
+	void _AskFix()
+	{
+		if (fBusy)
+			return;
+		std::vector<size_t> candidates;
+		doctor::FixCandidates(fReport, &candidates);
+		if (candidates.empty())
+			return;
+		BString list;
+		const size_t kShown = 12;
+		for (size_t i = 0; i < candidates.size() && i < kShown; i++) {
+			const doctor::Item& item = fReport.items[candidates[i]];
+			StringKey key = item.fix == doctor::kFixShadow ? kDoctorFixShadow
+				: item.fix == doctor::kFixTransaction ? kDoctorFixTransaction
+				: kDoctorFixReports;
+			if (list.Length() > 0)
+				list << "\n";
+			list << "\xe2\x80\xa2 " << TF(key, item.fixWhat.c_str());
+		}
+		if (candidates.size() > kShown)
+			list << "\n\xe2\x80\xa2 ...";
+		BAlert* alert = new BAlert(T(kDoctorWindowTitle),
+			TF(kDoctorFixQuestion, list.String()).String(), T(kCancelButton),
+			T(kDoctorFixGo), NULL, B_WIDTH_AS_USUAL, B_WARNING_ALERT);
+		alert->SetShortcut(0, B_ESCAPE);
+		alert->Go(new BInvoker(new BMessage(kMsgDoctorFixConfirm), this));
+	}
+
+	void _FixDone(int32 status)
+	{
+		const doctor::FixResult& fix = fFixReport.fix;
+		BString text;
+		if (!fix.ran)
+			text = TFInt(kDoctorStopped, status);
+		else if (fix.moved > 0) {
+			text = TFInt(kDoctorFixMoved, fix.moved);
+			for (size_t i = 0; i < fix.undo.size(); i++) {
+				BString folder(fix.undo[i].c_str());
+				int32 slash = folder.FindLast('/');
+				if (slash > 0)
+					folder.Truncate(slash);
+				text << "\n  " << folder;
+			}
+			if (!fix.undo.empty()) {
+				text << "\n\n" << T(kDoctorFixUndo);
+				for (size_t i = 0; i < fix.undo.size(); i++)
+					text << "\n  sh " << fix.undo[i].c_str();
+			}
+		} else
+			text = T(kDoctorFixNothing);
+		if (!fix.notMoved.empty()) {
+			text << "\n\n" << T(kDoctorFixNotMoved);
+			for (size_t i = 0; i < fix.notMoved.size(); i++)
+				text << "\n  " << fix.notMoved[i].c_str();
+		}
+		for (size_t i = 0; i < fix.notes.size(); i++)
+			text << "\n\n" << fix.notes[i].c_str();
+		if (!fix.ran) {
+			for (size_t i = 0; i < fFixReport.other.size(); i++)
+				text << "\n" << fFixReport.other[i].c_str();
+		}
+		fFixResult = text;
+		if (fDump) {
+			printf("doctor-dump: fix status %d\n%s\n", (int)status, text.String());
+			fflush(stdout);
+		}
+		BAlert* alert = new BAlert(T(kDoctorWindowTitle), text.String(), T(kOKButton),
+			NULL, NULL, B_WIDTH_AS_USUAL,
+			fix.ran ? B_INFO_ALERT : B_WARNING_ALERT);
+		alert->Go(NULL);
+		fList->DeselectAll();
+		// What is left, now.
+		_Start(false);
+	}
+
+	void _AskIgnore()
+	{
+		const doctor::Item* item = _SelectedItem();
+		if (fBusy || item == NULL || item->severity != doctor::kWarn
+				|| !doctor::ValidKeepKey(item->keepKey))
+			return;
+		BString question = TF2(kDoctorIgnoreQuestion, item->keepKey.c_str(),
+			DoctorKeepPath().String());
+		BAlert* alert = new BAlert(T(kDoctorWindowTitle), question.String(),
+			T(kCancelButton), T(kDoctorIgnoreGo), NULL, B_WIDTH_AS_USUAL,
+			B_WARNING_ALERT);
+		alert->SetShortcut(0, B_ESCAPE);
+		BMessage* reply = new BMessage(kMsgDoctorIgnoreConfirm);
+		reply->AddString("key", item->keepKey.c_str());
+		alert->Go(new BInvoker(reply, this));
+	}
+
+	void _Ignore(const BString& key)
+	{
+		BString keepPath = DoctorKeepPath();
+		BString folder(keepPath);
+		folder.Truncate(folder.FindLast('/'));
+		create_directory(folder.String(), 0755);
+
+		std::string existing;
+		safeops::ReadFile(keepPath.String(), &existing);
+		char date[32] = "";
+		time_t now = time(NULL);
+		struct tm local;
+		if (localtime_r(&now, &local) != NULL)
+			strftime(date, sizeof(date), "%Y-%m-%d", &local);
+		std::string comment("added by R AppMarket's System check");
+		if (date[0] != '\0')
+			comment += std::string(", ") + date;
+		std::string addition = doctor::KeepListAddition(existing, key.String(),
+			DoctorHome().String(), comment);
+		if (addition.length() > 0) {
+			FILE* file = fopen(keepPath.String(), "ab");
+			bool ok = file != NULL
+				&& fwrite(addition.data(), 1, addition.size(), file) == addition.size();
+			if (file != NULL && fclose(file) != 0)
+				ok = false;
+			if (!ok) {
+				BAlert* alert = new BAlert(T(kDoctorWindowTitle),
+					TF(kDoctorIgnoreFailed, keepPath.String()).String(), T(kOKButton),
+					NULL, NULL, B_WIDTH_AS_USUAL, B_STOP_ALERT);
+				alert->Go(NULL);
+				return;
+			}
+		}
+		fFixResult = "";
+		_Start(false);
+	}
+
+	void _Dump()
+	{
+		if (!fDump)
+			return;
+		printf("doctor-dump: %s | exit %d | finished %d | doctor %s\n",
+			fSummary->Text(), (int)fStatus, fReport.finished ? 1 : 0, fDoctor.String());
+		for (int32 i = 0; i < fList->CountItems(); i++) {
+			DoctorRow* row = (DoctorRow*)fList->ItemAt(i);
+			if (row->IsHeading()) {
+				printf("doctor-dump: [%s]\n", row->Text().String());
+				continue;
+			}
+			const doctor::Item& item = fReport.items[row->Index()];
+			printf("doctor-dump:   %-4s %s", DoctorSeverityTag(item.severity),
+				item.text.c_str());
+			if (!item.keepKey.empty())
+				printf("  {ignore: %s}", item.keepKey.c_str());
+			if (item.fix != doctor::kFixNone)
+				printf("  {clean up: %s}", item.fixWhat.c_str());
+			printf("\n");
+			for (size_t h = 0; h < item.hints.size(); h++)
+				printf("doctor-dump:        -> %s\n", item.hints[h].c_str());
+		}
+		printf("doctor-dump: buttons: check again %d, clean up %d, ignore %d\n",
+			fRunButton->IsEnabled() ? 1 : 0, fFixButton->IsEnabled() ? 1 : 0,
+			fIgnoreButton->IsEnabled() ? 1 : 0);
+		fflush(stdout);
+	}
+
+	StatusTextView* fSummary;
+	BListView* fList;
+	BTextView* fDetail;
+	BCheckBox* fQuickBox;
+	BButton* fIgnoreButton;
+	BButton* fFixButton;
+	BButton* fRunButton;
+
+	BString fDoctor;
+	doctor::Report fReport;
+	doctor::Report fFixReport;
+	BString fFixResult;		// the last Clean up's outcome, until a new one
+	int32 fRun;
+	int32 fStatus;
+	bool fBusy;
+	bool fFixing;
+	bool fLastQuick;
+	bool fDump;
+};
+
+
 class AppMarketWindow : public BWindow {
 public:
 	AppMarketWindow()
@@ -4394,6 +5274,10 @@ public:
 			new BMessage(kMsgShowHistory));
 		historyItem->SetTarget(this);
 		fileMenu->AddItem(historyItem);
+		BMenuItem* doctorItem = new BMenuItem(T(kMenuSystemCheck),
+			new BMessage(kMsgShowDoctor));
+		doctorItem->SetTarget(this);
+		fileMenu->AddItem(doctorItem);
 		fileMenu->AddSeparatorItem();
 		BMenuItem* quitItem = new BMenuItem(T(kMenuQuit),
 			new BMessage(B_QUIT_REQUESTED), 'Q');
@@ -4580,6 +5464,22 @@ public:
 				frame.bottom = frame.top + Px(440);
 				HistoryWindow* window = new HistoryWindow(frame, BMessenger(this));
 				fHistoryWindow = BMessenger(window);
+				window->Show();
+				break;
+			}
+
+			case kMsgShowDoctor:
+			{
+				if (fDoctorWindow.IsValid()) {
+					fDoctorWindow.SendMessage(kMsgDoctorActivate);
+					break;
+				}
+				BRect frame = Frame();
+				frame.OffsetBy(Px(60), Px(60));
+				frame.right = frame.left + Px(720);
+				frame.bottom = frame.top + Px(520);
+				DoctorWindow* window = new DoctorWindow(frame);
+				fDoctorWindow = BMessenger(window);
 				window->Show();
 				break;
 			}
@@ -5941,6 +6841,7 @@ private:
 	std::set<BString> fScreenshotPending;
 
 	BMessenger fHistoryWindow;
+	BMessenger fDoctorWindow;
 
 	// The bundles that apply here, as resolved by LoadBundles.
 	std::vector<Bundle> fBundles;

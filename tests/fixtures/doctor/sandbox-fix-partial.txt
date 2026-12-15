@@ -1,0 +1,20 @@
+renku-doctor: renku, R1~beta6+development hrev60072+1468+dirty
+OK    /boot/system: 0 activated packages present (not parsed: --quick)
+OK    /boot/home/config: 0 activated packages present (not parsed: --quick)
+WARN  leftover transaction file, incomplete: /boot/system/packages/administrative/transaction-77/foo-1.0-1-x86_64.hpkg (renku-doctor: line 426: package: command not found)
+      -> an interrupted install; nothing uses it. Move it out of administrative/ once the system is healthy (renku-doctor --fix)
+      -> --fix will not offer it: changed within the last hour, after the last completed change: it may be in use
+SKIP  dependency check (--quick)
+WARN  older non-packaged file shadows a newer packaged one: /boot/home/config/non-packaged/lib/libfoo.so
+      -> packaged copy /boot/system/lib/libfoo.so is newer; move /boot/home/config/non-packaged/lib/libfoo.so away (renku-doctor --fix) unless it carries a fix the package lacks -- then add its path to /boot/home/config/settings/renku-doctor/keep
+WARN  no haiku_loader package is activated (fine on EFI-only installs)
+FAIL  no haiku system package in the activated list
+OK    no crashed team waiting in debug_server, no Debugger running
+OK    load average 3.02 3.68 3.72 (1 CPU(s))
+OK    the system clock advances (500 loop rounds: 4 ms; sleep not timed: --quick)
+--- 1 FAIL, 3 WARN
+
+--fix: 1 item(s) can be moved (not deleted): files to /boot/home/renku-doctor-backup/20261215-193458, crash reports to /boot/home/config/settings/renku-doctor/crash-reports/2026-12-15
+      moved: /boot/home/config/non-packaged/lib/libfoo.so
+--fix: moved 1, left 0; to undo:
+      sh /boot/home/renku-doctor-backup/20261215-193458/restore.sh

@@ -26,6 +26,7 @@ R AppMarket은 Terminal에 `pkgman` 명령을 직접 치지 않고도, 창 하�
 - **되돌리기.** Haiku는 변경할 때마다 교체된 패키지를 보관합니다(`/boot/system/packages/administrative/state_*`). 설치된 패키지의 이전 버전이 남아 있으면 패키지를 고르고 **&lt;버전&gt;(으)로 되돌리기**를 누르세요.
 - **기록.** **파일 > 기록**에는 R AppMarket이 실행한 설치, 업데이트, 제거, 되돌리기가 최근 것부터 모두 나옵니다(`~/config/settings/RAppMarket_history`에 최근 1000개까지 보관). 항목을 고르고 **이 변경 이전으로 되돌리기**를 누르면 그 변경 전의 버전을 다시 설치합니다. 시스템이 그 파일을 보관하고 있을 때만 가능하며, 없으면 버튼이 회색으로 바뀝니다.
 - **상태 점검.** 패키지와 함께 `renku-doctor`가 설치됩니다. 실제로 부팅을 막았던 문제(활성화된 패키지 파일 누락, 충족되지 않은 의존성, 남은 트랜잭션, `non-packaged`에 남은 오래된 드라이버)를 점검합니다. 로그인할 때마다 1분 뒤 조용히 실행되고, 문제가 있을 때만 알림을 띄웁니다. 마지막 결과는 `~/config/settings/renku-doctor/last.txt`에 있고, `echo off > ~/config/settings/renku-doctor/boot_check`로 끌 수 있습니다. `renku-doctor --fix`는 오래된 non-packaged 파일과 남은 트랜잭션을 지우지 않고 `~/renku-doctor-backup/`으로 옮길지 하나씩 묻고, 되돌리는 `restore.sh`를 함께 남깁니다. `~/config/settings/renku-doctor/keep`에 적은 경로는 건드리지 않습니다. 있을 수 없는 load average(단일 코어 기계의 커널 버그), 너무 느리게 가는 시스템 시계, 어떤 드라이버도 잡지 않은 USB 장치도 경고합니다(웹캠은 안내만 하고, keep 파일에 `usb:<vid>:<pid>`를 적으면 그 장치는 조용해집니다).
+- **시스템 점검.** **파일 > 시스템 점검...** 은 `renku-doctor`를 창에서 백그라운드로 실행하고, 찾은 내용을 심각도별(문제, 경고, 참고, 건너뜀, 정상)로 각각의 해결 방법과 함께 보여 줍니다. **빠르게**를 켜면 오래 걸리는 의존성 검사를 건너뜁니다. **정리하기...** 는 `renku-doctor --fix`가 옮길 항목(오래된 non-packaged 파일, 남은 트랜잭션, 데스크탑의 충돌 보고서)을 먼저 보여 주고, 확인하면 지우지 않고 옮긴 뒤 옮긴 위치와 되돌리는 `restore.sh`를 알려 줍니다. **무시하기...** 는 보존 목록이 받는 경고(non-packaged 파일, 남은 트랜잭션, `usb:<vid>:<pid>`)를 확인을 받은 뒤 `~/config/settings/renku-doctor/keep`에 추가합니다.
 
 ## 추천 묶음
 

@@ -1,0 +1,21 @@
+renku-doctor: renku, R1~beta6+development hrev60072+1468+dirty
+OK    /boot/system: 0 activated packages present (not parsed: --quick)
+OK    /boot/home/config: 0 activated packages present (not parsed: --quick)
+WARN  leftover transaction file, incomplete: /boot/system/packages/administrative/transaction-77/foo-1.0-1-x86_64.hpkg (renku-doctor: line 426: package: command not found)
+      -> an interrupted install; nothing uses it. Move it out of administrative/ once the system is healthy (renku-doctor --fix)
+SKIP  dependency check (--quick)
+WARN  older non-packaged file shadows a newer packaged one: /boot/home/config/non-packaged/lib/libbar.so
+      -> packaged copy /boot/system/lib/libbar.so is newer; move /boot/home/config/non-packaged/lib/libbar.so away (renku-doctor --fix) unless it carries a fix the package lacks -- then add its path to /boot/home/config/settings/renku-doctor/keep
+WARN  older non-packaged file shadows a newer packaged one: /boot/home/config/non-packaged/lib/libfoo.so
+      -> packaged copy /boot/system/lib/libfoo.so is newer; move /boot/home/config/non-packaged/lib/libfoo.so away (renku-doctor --fix) unless it carries a fix the package lacks -- then add its path to /boot/home/config/settings/renku-doctor/keep
+WARN  no haiku_loader package is activated (fine on EFI-only installs)
+FAIL  no haiku system package in the activated list
+OK    no crashed team waiting in debug_server, no Debugger running
+WARN  3 crash reports on the Desktop: Terminal-9-debug.report; Tracker-1234-debug-01-12-2026.report; WebPositive-55-debug.report
+      -> read what crashed, then renku-doctor --fix moves them (not deletes) to /boot/home/config/settings/renku-doctor/crash-reports/<date>/
+OK    load average 3.35 3.79 3.76 (1 CPU(s))
+OK    the system clock advances (500 loop rounds: 4 ms; sleep not timed: --quick)
+--- 1 FAIL, 5 WARN
+
+--fix: 6 item(s) could be moved, but there is no terminal to ask on and no --yes: nothing moved
+      -> run renku-doctor --fix in Terminal, or add --yes to move them all

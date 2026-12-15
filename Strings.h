@@ -127,6 +127,42 @@ enum StringKey {
 	kRepoWarnHttp,         // "%s is reached over plain http..." -- repo host
 	kRepoUseAnyway,
 	kRepoUseButton,
+	kMenuSystemCheck,      // "System check..." menu item (File)
+	kDoctorWindowTitle,
+	kDoctorRunButton,      // "Check again"
+	kDoctorFixButton,      // "Clean up..." -- renku-doctor --fix, after asking
+	kDoctorIgnoreButton,   // "Ignore..." -- adds the selected warning to the keep list
+	kDoctorQuick,          // checkbox: renku-doctor --quick
+	kDoctorChecking,       // "Checking the system... %d findings so far"
+	kDoctorCleaning,
+	kDoctorSummary,        // "Problems: %d, warnings: %d" -- FAIL, WARN
+	kDoctorAllClear,
+	kDoctorQuickNote,      // appended to the summary after a --quick run
+	kDoctorStopped,        // "...stopped before it finished (exit status %d)."
+	kDoctorMissing,
+	kDoctorGroupFail,      // list group headings, "(%d)" the count
+	kDoctorGroupWarn,
+	kDoctorGroupInfo,
+	kDoctorGroupSkip,
+	kDoctorGroupOK,
+	kDoctorSelectHint,
+	kDoctorSection,        // "Section: %s"
+	kDoctorWhatToDo,
+	kDoctorCanIgnore,      // "\"Ignore...\" adds %s to ..." -- the keep line
+	kDoctorCanFix,
+	kDoctorFixQuestion,    // "...:\n\n%s\n\n..." -- the list of what moves
+	kDoctorFixShadow,      // "Older non-packaged file: %s"
+	kDoctorFixTransaction, // "Leftover of an interrupted install: %s (...)"
+	kDoctorFixReports,     // "Crash reports on the Desktop: %s"
+	kDoctorFixGo,
+	kDoctorFixMoved,       // "Moved %d item(s)...They are in:"
+	kDoctorFixUndo,
+	kDoctorFixNothing,
+	kDoctorFixNotMoved,
+	kDoctorIgnoreQuestion, // "...?\n\n%s\n\nFile: %s\n\n..." -- line, keep file
+	kDoctorIgnoreGo,
+	kDoctorIgnoreFailed,   // "Could not write %s." -- the keep file
+	kDoctorOutput,         // "Other output:"
 	kStringCount
 };
 
@@ -248,6 +284,42 @@ static const char* kTable[kStringCount][6] = {
 	/* kRepoWarnHttp        */ {"%s is reached over plain http: anything between here and the server can change what it sends.", "%s 저장소는 암호화되지 않은 http로 연결됩니다. 서버와 이 컴퓨터 사이에서 내용이 바뀔 수 있습니다.", "%s には暗号化されていない http で接続します。途中で内容が書き換えられる可能性があります。", "%s si raggiunge tramite http non cifrato: qualsiasi punto tra qui e il server può modificare ciò che invia.", "%s est joint en http non chiffré : tout intermédiaire entre ici et le serveur peut modifier ce qu'il envoie.", "%s se alcanza por http sin cifrar: cualquier punto entre aquí y el servidor puede cambiar lo que envía."},
 	/* kRepoUseAnyway       */ {"Use this repository anyway?", "그래도 이 저장소를 사용하시겠습니까?", "それでもこのリポジトリを使いますか?", "Usare comunque questo repository?", "Utiliser quand même ce dépôt ?", "¿Usar este repositorio de todos modos?"},
 	/* kRepoUseButton       */ {"Use it", "사용", "使う", "Usa", "Utiliser", "Usar"},
+	/* kMenuSystemCheck     */ {"System check...", "시스템 점검...", "システムチェック...", "Controllo del sistema...", "Vérification du système...", "Comprobación del sistema..."},
+	/* kDoctorWindowTitle   */ {"System check", "시스템 점검", "システムチェック", "Controllo del sistema", "Vérification du système", "Comprobación del sistema"},
+	/* kDoctorRunButton     */ {"Check again", "다시 점검", "もう一度チェック", "Controlla di nuovo", "Vérifier à nouveau", "Comprobar de nuevo"},
+	/* kDoctorFixButton     */ {"Clean up...", "정리하기...", "整理...", "Riordina...", "Nettoyer...", "Limpiar..."},
+	/* kDoctorIgnoreButton  */ {"Ignore...", "무시하기...", "無視...", "Ignora...", "Ignorer...", "Ignorar..."},
+	/* kDoctorQuick         */ {"Quick (skip the dependency check)", "빠르게 (의존성 검사 생략)", "クイック (依存関係のチェックを省略)", "Rapido (salta il controllo delle dipendenze)", "Rapide (sans la vérification des dépendances)", "Rápido (sin comprobar dependencias)"},
+	/* kDoctorChecking      */ {"Checking the system... %d findings so far", "시스템 점검 중... 지금까지 %d건", "システムをチェック中... これまでに%d件", "Controllo del sistema... %d risultati finora", "Vérification du système... %d résultats pour l'instant", "Comprobando el sistema... %d resultados hasta ahora"},
+	/* kDoctorCleaning      */ {"Cleaning up...", "정리하는 중...", "整理中...", "Riordino in corso...", "Nettoyage...", "Limpiando..."},
+	/* kDoctorSummary       */ {"Problems: %d, warnings: %d", "문제: %d건, 경고: %d건", "問題: %d件、警告: %d件", "Problemi: %d, avvisi: %d", "Problèmes : %d, avertissements : %d", "Problemas: %d, avisos: %d"},
+	/* kDoctorAllClear      */ {"No problems or warnings found.", "문제나 경고가 없습니다.", "問題も警告もありません。", "Nessun problema o avviso.", "Aucun problème ni avertissement.", "No hay problemas ni avisos."},
+	/* kDoctorQuickNote     */ {" (quick check)", " (빠른 점검)", " (クイックチェック)", " (controllo rapido)", " (vérification rapide)", " (comprobación rápida)"},
+	/* kDoctorStopped       */ {"renku-doctor stopped before it finished (exit status %d).", "renku-doctor가 끝나기 전에 멈췄습니다(종료 코드 %d).", "renku-doctor が最後まで実行されずに止まりました (終了コード %d)。", "renku-doctor si è fermato prima di finire (codice di uscita %d).", "renku-doctor s'est arrêté avant la fin (code de sortie %d).", "renku-doctor se detuvo antes de terminar (código de salida %d)."},
+	/* kDoctorMissing       */ {"renku-doctor was not found. It comes with R AppMarket's package (/boot/system/bin/renku-doctor); installing R AppMarket again brings it back.", "renku-doctor를 찾을 수 없습니다. R AppMarket 패키지에 들어 있으므로(/boot/system/bin/renku-doctor) R AppMarket을 다시 설치하면 돌아옵니다.", "renku-doctor が見つかりません。R AppMarket のパッケージに含まれています (/boot/system/bin/renku-doctor)。R AppMarket をインストールし直すと戻ります。", "renku-doctor non trovato. È incluso nel pacchetto di R AppMarket (/boot/system/bin/renku-doctor); reinstallando R AppMarket torna disponibile.", "renku-doctor est introuvable. Il est fourni avec le paquet de R AppMarket (/boot/system/bin/renku-doctor) ; réinstaller R AppMarket le remet en place.", "No se encontró renku-doctor. Viene con el paquete de R AppMarket (/boot/system/bin/renku-doctor); al reinstalar R AppMarket vuelve a estar disponible."},
+	/* kDoctorGroupFail     */ {"Problems (%d)", "문제 (%d)", "問題 (%d)", "Problemi (%d)", "Problèmes (%d)", "Problemas (%d)"},
+	/* kDoctorGroupWarn     */ {"Warnings (%d)", "경고 (%d)", "警告 (%d)", "Avvisi (%d)", "Avertissements (%d)", "Avisos (%d)"},
+	/* kDoctorGroupInfo     */ {"Notes (%d)", "참고 (%d)", "情報 (%d)", "Note (%d)", "Remarques (%d)", "Notas (%d)"},
+	/* kDoctorGroupSkip     */ {"Skipped (%d)", "건너뜀 (%d)", "省略 (%d)", "Saltati (%d)", "Non vérifiés (%d)", "Omitidos (%d)"},
+	/* kDoctorGroupOK       */ {"Passed (%d)", "정상 (%d)", "正常 (%d)", "Superati (%d)", "Réussis (%d)", "Correctos (%d)"},
+	/* kDoctorSelectHint    */ {"Select a line to see what to do about it.", "항목을 선택하면 해결 방법을 보여 줍니다.", "行を選ぶと対処方法が表示されます。", "Seleziona una riga per vedere cosa fare.", "Sélectionnez une ligne pour voir que faire.", "Selecciona una línea para ver qué hacer."},
+	/* kDoctorSection       */ {"Section: %s", "구역: %s", "項目: %s", "Sezione: %s", "Section : %s", "Sección: %s"},
+	/* kDoctorWhatToDo      */ {"What to do:", "해결 방법:", "対処方法:", "Cosa fare:", "Que faire :", "Qué hacer:"},
+	/* kDoctorCanIgnore     */ {"\"Ignore...\" adds %s to renku-doctor's keep list; it is then reported as a note.", "[무시하기...]를 누르면 %s을(를) renku-doctor의 보존 목록(keep)에 추가합니다. 그 뒤로는 참고로만 표시됩니다.", "「無視...」で %s を renku-doctor の keep リストに追加します。以後は情報として表示されます。", "\"Ignora...\" aggiunge %s all'elenco keep di renku-doctor; da allora compare come nota.", "« Ignorer... » ajoute %s à la liste keep de renku-doctor ; il apparaît ensuite comme remarque.", "\"Ignorar...\" añade %s a la lista keep de renku-doctor; después aparece como nota."},
+	/* kDoctorCanFix        */ {"\"Clean up...\" can move this into a backup folder (nothing is deleted).", "[정리하기...]로 백업 폴더에 옮길 수 있습니다(지우지 않습니다).", "「整理...」でバックアップフォルダーに移動できます (削除はしません)。", "\"Riordina...\" può spostarlo in una cartella di backup (non elimina nulla).", "« Nettoyer... » peut le déplacer dans un dossier de sauvegarde (rien n'est supprimé).", "\"Limpiar...\" puede moverlo a una carpeta de copia (no se borra nada)."},
+	/* kDoctorFixQuestion   */ {"Clean up runs renku-doctor --fix, which moves these into a backup folder; nothing is deleted:\n\n%s\n\nFiles go to ~/renku-doctor-backup/<date-time>/, crash reports to ~/config/settings/renku-doctor/crash-reports/<date>/. A restore.sh in each folder puts them back.", "정리하기는 renku-doctor --fix를 실행해 다음 항목을 백업 폴더로 옮깁니다. 아무것도 지우지 않습니다:\n\n%s\n\n파일은 ~/renku-doctor-backup/<날짜-시각>/, 충돌 보고서는 ~/config/settings/renku-doctor/crash-reports/<날짜>/로 옮겨집니다. 각 폴더의 restore.sh로 원래대로 되돌릴 수 있습니다.", "整理は renku-doctor --fix を実行し、次のものをバックアップフォルダーに移動します。削除はしません:\n\n%s\n\nファイルは ~/renku-doctor-backup/<日付-時刻>/ に、クラッシュレポートは ~/config/settings/renku-doctor/crash-reports/<日付>/ に移ります。各フォルダーの restore.sh で元に戻せます。", "Riordina esegue renku-doctor --fix, che sposta questi elementi in una cartella di backup; non elimina nulla:\n\n%s\n\nI file vanno in ~/renku-doctor-backup/<data-ora>/, i rapporti di crash in ~/config/settings/renku-doctor/crash-reports/<data>/. Uno restore.sh in ogni cartella li rimette a posto.", "Nettoyer lance renku-doctor --fix, qui déplace ces éléments dans un dossier de sauvegarde ; rien n'est supprimé :\n\n%s\n\nLes fichiers vont dans ~/renku-doctor-backup/<date-heure>/, les rapports de plantage dans ~/config/settings/renku-doctor/crash-reports/<date>/. Un restore.sh dans chaque dossier les remet en place.", "Limpiar ejecuta renku-doctor --fix, que mueve esto a una carpeta de copia; no se borra nada:\n\n%s\n\nLos archivos van a ~/renku-doctor-backup/<fecha-hora>/, los informes de fallos a ~/config/settings/renku-doctor/crash-reports/<fecha>/. Un restore.sh en cada carpeta los devuelve a su sitio."},
+	/* kDoctorFixShadow     */ {"Older non-packaged file: %s", "오래된 non-packaged 파일: %s", "古い non-packaged ファイル: %s", "File non-packaged più vecchio: %s", "Ancien fichier non-packaged : %s", "Archivo non-packaged más antiguo: %s"},
+	/* kDoctorFixTransaction */ {"Leftover of an interrupted install: %s (only if no package tool is running and it did not change in the last hour)", "중단된 설치의 잔여물: %s (패키지 도구가 실행 중이 아니고 최근 한 시간 동안 바뀌지 않았을 때만)", "中断されたインストールの残り: %s (パッケージツールが動いておらず、この1時間に変更がない場合のみ)", "Resto di un'installazione interrotta: %s (solo se nessuno strumento dei pacchetti è in esecuzione e non è cambiato nell'ultima ora)", "Reste d'une installation interrompue : %s (seulement si aucun outil de paquets ne tourne et qu'il n'a pas changé depuis une heure)", "Resto de una instalación interrumpida: %s (solo si no se está ejecutando ninguna herramienta de paquetes y no ha cambiado en la última hora)"},
+	/* kDoctorFixReports    */ {"Crash reports on the Desktop: %s", "데스크탑의 충돌 보고서: %s", "デスクトップのクラッシュレポート: %s", "Rapporti di crash sulla Scrivania: %s", "Rapports de plantage sur le Bureau : %s", "Informes de fallos en el Escritorio: %s"},
+	/* kDoctorFixGo         */ {"Clean up", "정리하기", "整理する", "Riordina", "Nettoyer", "Limpiar"},
+	/* kDoctorFixMoved      */ {"Moved %d item(s); nothing was deleted. They are in:", "%d개 항목을 옮겼습니다. 지운 것은 없습니다. 옮긴 위치:", "%d件を移動しました。削除したものはありません。移動先:", "Spostati %d elementi; non è stato eliminato nulla. Si trovano in:", "%d élément(s) déplacé(s) ; rien n'a été supprimé. Ils sont dans :", "Se movieron %d elementos; no se borró nada. Están en:"},
+	/* kDoctorFixUndo       */ {"To put them back, run in Terminal:", "되돌리려면 Terminal에서 실행하세요:", "元に戻すには Terminal で実行してください:", "Per rimetterli a posto, esegui nel Terminale:", "Pour les remettre en place, lancez dans le Terminal :", "Para devolverlos a su sitio, ejecuta en Terminal:"},
+	/* kDoctorFixNothing    */ {"Nothing was moved.", "옮긴 것이 없습니다.", "何も移動していません。", "Non è stato spostato nulla.", "Rien n'a été déplacé.", "No se movió nada."},
+	/* kDoctorFixNotMoved   */ {"Not moved:", "옮기지 않음:", "移動しなかったもの:", "Non spostati:", "Non déplacés :", "No movidos:"},
+	/* kDoctorIgnoreQuestion */ {"Add this line to the keep list renku-doctor reads?\n\n%s\n\nFile: %s\n\nrenku-doctor then reports it as a note, and Clean up never moves it. To undo, delete the line from that file.", "renku-doctor가 읽는 보존 목록(keep)에 이 줄을 추가할까요?\n\n%s\n\n파일: %s\n\n그 뒤로 renku-doctor는 이 항목을 참고로만 표시하고, 정리하기도 옮기지 않습니다. 되돌리려면 그 파일에서 이 줄을 지우세요.", "renku-doctor が読む keep リストにこの行を追加しますか?\n\n%s\n\nファイル: %s\n\n以後 renku-doctor はこれを情報として表示し、整理でも移動しません。元に戻すには、そのファイルからこの行を削除してください。", "Aggiungere questa riga all'elenco keep letto da renku-doctor?\n\n%s\n\nFile: %s\n\nrenku-doctor la riporterà come nota e Riordina non la sposterà mai. Per annullare, elimina la riga da quel file.", "Ajouter cette ligne à la liste keep que lit renku-doctor ?\n\n%s\n\nFichier : %s\n\nrenku-doctor le signalera ensuite comme remarque, et Nettoyer ne le déplacera jamais. Pour annuler, supprimez la ligne de ce fichier.", "¿Añadir esta línea a la lista keep que lee renku-doctor?\n\n%s\n\nArchivo: %s\n\nrenku-doctor lo mostrará como nota y Limpiar nunca lo moverá. Para deshacerlo, borra la línea de ese archivo."},
+	/* kDoctorIgnoreGo      */ {"Ignore", "무시하기", "無視する", "Ignora", "Ignorer", "Ignorar"},
+	/* kDoctorIgnoreFailed  */ {"Could not write %s.", "%s에 쓸 수 없습니다.", "%s に書き込めませんでした。", "Impossibile scrivere %s.", "Impossible d'écrire %s.", "No se pudo escribir %s."},
+	/* kDoctorOutput        */ {"Other output:", "기타 출력:", "その他の出力:", "Altro output:", "Autre sortie :", "Otra salida:"},
 };
 
 static const char* kLanguageCodes[6] = {"en", "ko", "ja", "it", "fr", "es"};

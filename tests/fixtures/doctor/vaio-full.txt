@@ -1,0 +1,25 @@
+renku-doctor: renku, R1~beta6+development hrev60072+1468+dirty
+OK    /boot/system: 202 activated packages present and readable
+OK    /boot/home/config: 5 activated packages present and readable
+OK    605 requirements of the active packages are all provided (names; versions not compared)
+INFO  non-packaged file overrides /boot/system/add-ons/kernel/drivers/bin/atheroswifi, kept on purpose (listed in /boot/home/config/settings/renku-doctor/keep): /boot/home/config/non-packaged/add-ons/kernel/drivers/bin/atheroswifi
+OK    boot loader package active: haiku_loader-renkulogo.hpkg
+OK    system package activated
+OK    free space on /boot: 176.4 GiB
+OK    package_daemon found /boot/system consistent at this boot
+OK    no crashed team waiting in debug_server, no Debugger running
+OK    load average 1.23 0.51 0.43 (2 CPU(s))
+OK    the system clock advances (500 loop rounds: 211 ms; sleep 2: 2136 ms)
+WARN  USB device 054c:0279 "Sony Corp." (/dev/bus/usb/3/2): no driver takes it (class ff/ff/ff)
+      -> RenkuOS has no driver for it: it stays unused. If that is fine, add the line usb:054c:0279 to /boot/home/config/settings/renku-doctor/keep
+INFO  USB device 05ca:18b2 "Ricoh co. Ltd." (/dev/bus/usb/3/7): a video device; usb_webcam.media_addon takes it when the media server opens the camera (Cortex, CodyCam)
+--- Wi-Fi
+INFO  network devices: atheroswifi/0 marvell_yukon/0
+INFO  wireless driver atheroswifi (/dev/net/atheroswifi/0): loads the non-packaged copy, kept on purpose (listed in /boot/home/config/settings/renku-doctor/keep): /boot/home/config/non-packaged/add-ons/kernel/drivers/bin/atheroswifi
+OK    Wi-Fi firmware packages required by haiku, activated and readable: atheros10k_wifi_firmwares intel_wifi_firmwares mediatek_wifi_firmwares realtek_rtw88_wifi_firmwares ralink_wifi_firmwares realtek_wifi_firmwares
+OK    this boot: 1 join attempt(s), 1 associated, link up 1 time(s), 1 DHCP lease(s)
+OK    /dev/net/atheroswifi/0: on "example" (02:00:00:00:00:01, WPA2, PSK/CCMP, signal 22), address 192.0.2.10
+OK    default route via 192.0.2.1 (/dev/net/atheroswifi/0)
+INFO  DNS servers: 192.0.2.53
+SKIP  gateway and DNS reachability (add --net)
+--- 0 FAIL, 1 WARN

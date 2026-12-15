@@ -1,0 +1,16 @@
+renku-doctor: renku, R1~beta6+development hrev60072+1468+dirty
+OK    /boot/system: 0 activated packages present (not parsed: --quick)
+OK    /boot/home/config: 0 activated packages present (not parsed: --quick)
+INFO  leftover transaction entry kept (listed in /boot/home/config/settings/renku-doctor/keep): /boot/system/packages/administrative/transaction-77
+SKIP  dependency check (--quick)
+WARN  older non-packaged file shadows a newer packaged one: /boot/home/config/non-packaged/lib/libbar.so
+      -> packaged copy /boot/system/lib/libbar.so is newer; move /boot/home/config/non-packaged/lib/libbar.so away (renku-doctor --fix) unless it carries a fix the package lacks -- then add its path to /boot/home/config/settings/renku-doctor/keep
+INFO  non-packaged file overrides /boot/system/lib/libfoo.so, kept on purpose (listed in /boot/home/config/settings/renku-doctor/keep): /boot/home/config/non-packaged/lib/libfoo.so
+WARN  no haiku_loader package is activated (fine on EFI-only installs)
+FAIL  no haiku system package in the activated list
+OK    no crashed team waiting in debug_server, no Debugger running
+WARN  3 crash reports on the Desktop: Terminal-9-debug.report; Tracker-1234-debug-01-12-2026.report; WebPositive-55-debug.report
+      -> read what crashed, then renku-doctor --fix moves them (not deletes) to /boot/home/config/settings/renku-doctor/crash-reports/<date>/
+OK    load average 3.13 3.72 3.73 (1 CPU(s))
+OK    the system clock advances (500 loop rounds: 4 ms; sleep not timed: --quick)
+--- 1 FAIL, 3 WARN
