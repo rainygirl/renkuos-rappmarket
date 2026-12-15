@@ -48,6 +48,8 @@ cp "$HERE/bundles.txt" "$D/data/rappmarket/bundles.txt"
 # Command-line companions: the package health check and the signature check
 cp "$HERE/doctor/renku-doctor.sh" "$D/bin/renku-doctor"
 cp "$HERE/doctor/verify-repo.sh" "$D/bin/verify-repo"
+# ...and the careful replacement of rebuilt system packages, with a boot state
+cp "$HERE/doctor/renku-sysupdate.sh" "$D/bin/renku-sysupdate"
 # ...and its once-per-login run: the launch_daemon reads data/user_launch/ of
 # the system packages at each login
 cp "$HERE/doctor/renku-doctor-boot.sh" "$D/data/rappmarket/renku-doctor-boot"
@@ -55,7 +57,7 @@ cp "$HERE/doctor/renku-doctor.launch" "$D/data/user_launch/renku-doctor"
 cp "$HERE"/LICENSE "$HERE"/README*.md "$D/documentation/packages/$NAME/"
 find "$D" -type d -exec chmod 755 {} +
 find "$D" -type f -exec chmod 644 {} +
-chmod 755 "$D/apps/R AppMarket" "$D/bin/renku-doctor" "$D/bin/verify-repo" \
+chmod 755 "$D/apps/R AppMarket" "$D/bin/renku-doctor" "$D/bin/verify-repo" "$D/bin/renku-sysupdate" \
 	"$D/data/rappmarket/renku-doctor-boot"
 
 sed -e "s/@NAME@/$NAME/g" -e "s/@VERSION@/$VERSION/" \
