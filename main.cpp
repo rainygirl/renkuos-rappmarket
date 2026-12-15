@@ -14,6 +14,7 @@
 #include <Button.h>
 #include <Directory.h>
 #include <GroupView.h>
+#include <IconUtils.h>
 #include <Entry.h>
 #include <File.h>
 #include <Invoker.h>
@@ -27,6 +28,7 @@
 #include <MenuItem.h>
 #include <Message.h>
 #include <Messenger.h>
+#include <MimeType.h>
 #include <Node.h>
 #include <NodeInfo.h>
 #include <Path.h>
@@ -414,6 +416,8 @@ MakeColor(uint8 red, uint8 green, uint8 blue)
 // looks fine, scaling it up past its native resolution would just blur.
 #define kIconPreviewSize Px(48.0f)
 
+static BBitmap* GenericPackageIcon();
+
 // A two-line row's height depends on the view's actual font -- there's
 // no single fixed pixel count that works both at a normal desktop font
 // size and at the much larger font this port's own HiDPI test guest
@@ -445,7 +449,10 @@ ComputeRowHeight(const font_height& fh)
 // fake icon repeated 28 times" -- worse than none. Real per-package
 // icons only became practical once they were fetched proactively for
 // the whole list right after a refresh (_QueueIconFetches) instead of
-// one at a time, lazily, per selection.
+// one at a time, lazily, per selection. A package with no icon of its
+// own (a library, a command-line tool) shows the system's package icon
+// (GenericPackageIcon) rather than a gap: that one says "a package", not
+// "this app".
 class PackageItem : public BListItem {
 public:
 	PackageItem(const BString& name, const BString& repo,
@@ -626,10 +633,11 @@ public:
 			iconSize = kIconPreviewSize;
 
 		float iconX = frame.left + kRepoColumnWidth + Px(8);
-		if (fIcon != NULL) {
+		BBitmap* icon = fIcon != NULL ? fIcon : GenericPackageIcon();
+		if (icon != NULL) {
 			float iconY = frame.top + (frame.Height() - iconSize) / 2.0f;
 			owner->SetDrawingMode(B_OP_ALPHA);
-			owner->DrawBitmap(fIcon, BRect(iconX, iconY,
+			owner->DrawBitmap(icon, icon->Bounds(), BRect(iconX, iconY,
 				iconX + iconSize - 1, iconY + iconSize - 1));
 			owner->SetDrawingMode(B_OP_COPY);
 		}
@@ -1954,6 +1962,43 @@ InstalledPackageIcon(const BString& name)
 		return bitmap;
 	delete bitmap;
 	return NULL;
+}
+
+
+// What a package without an icon of its own shows, in its row and in the
+// detail panel: the system's icon for packages (the one Tracker gives .hpkg
+// files), or the generic application icon when that type has none. Made
+// once, on first use, at kIconPreviewSize; never freed.
+static BBitmap*
+GenericPackageIcon()
+{
+	static BBitmap* sIcon = NULL;
+	static bool sTried = false;
+	if (sTried)
+		return sIcon;
+	sTried = true;
+	const char* types[] = { "application/x-vnd.haiku-package", B_APP_MIME_TYPE };
+	for (size_t i = 0; i < sizeof(types) / sizeof(types[0]) && sIcon == NULL; i++) {
+		BMimeType mime(types[i]);
+		BBitmap* bitmap = new BBitmap(
+			BRect(0, 0, kIconPreviewSize - 1, kIconPreviewSize - 1), B_RGBA32);
+		uint8* data = NULL;
+		size_t size = 0;
+		if (mime.GetIcon(&data, &size) == B_OK && data != NULL
+				&& BIconUtils::GetVectorIcon(data, size, bitmap) == B_OK) {
+			sIcon = bitmap;
+		} else {
+			// No vector icon: the 32x32 one, scaled when drawn.
+			delete bitmap;
+			bitmap = new BBitmap(BRect(0, 0, 31, 31), B_RGBA32);
+			if (mime.GetIcon(bitmap, B_LARGE_ICON) == B_OK)
+				sIcon = bitmap;
+			else
+				delete bitmap;
+		}
+		delete[] data;
+	}
+	return sIcon;
 }
 
 
@@ -5049,7 +5094,7 @@ private:
 			fScreenshotView->SetScreenshot(NULL, BString());
 			return;
 		}
-		fIconView->SetIcon(item->Icon());
+		fIconView->SetIcon(item->Icon() != NULL ? item->Icon() : GenericPackageIcon());
 
 		BString installedPath;
 		bool home = false;
