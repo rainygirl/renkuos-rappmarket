@@ -41,17 +41,22 @@ trap 'rm -rf "$STAGE"; docker exec "$CONTAINER" rm -rf "$REMOTE" 2> /dev/null' E
 
 D="$STAGE/root"
 mkdir -p "$D/apps" "$D/bin" "$D/data/deskbar/menu/Applications" "$D/data/rappmarket" \
-	"$D/documentation/packages/$NAME"
+	"$D/data/user_launch" "$D/documentation/packages/$NAME"
 cp "$BINARY" "$D/apps/R AppMarket"
 ln -s "../../../../apps/R AppMarket" "$D/data/deskbar/menu/Applications/R AppMarket"
 cp "$HERE/bundles.txt" "$D/data/rappmarket/bundles.txt"
 # Command-line companions: the package health check and the signature check
 cp "$HERE/doctor/renku-doctor.sh" "$D/bin/renku-doctor"
 cp "$HERE/doctor/verify-repo.sh" "$D/bin/verify-repo"
+# ...and its once-per-login run: the launch_daemon reads data/user_launch/ of
+# the system packages at each login
+cp "$HERE/doctor/renku-doctor-boot.sh" "$D/data/rappmarket/renku-doctor-boot"
+cp "$HERE/doctor/renku-doctor.launch" "$D/data/user_launch/renku-doctor"
 cp "$HERE"/LICENSE "$HERE"/README*.md "$D/documentation/packages/$NAME/"
 find "$D" -type d -exec chmod 755 {} +
 find "$D" -type f -exec chmod 644 {} +
-chmod 755 "$D/apps/R AppMarket" "$D/bin/renku-doctor" "$D/bin/verify-repo"
+chmod 755 "$D/apps/R AppMarket" "$D/bin/renku-doctor" "$D/bin/verify-repo" \
+	"$D/data/rappmarket/renku-doctor-boot"
 
 sed -e "s/@NAME@/$NAME/g" -e "s/@VERSION@/$VERSION/" \
 	-e "s/@PROVIDES_VERSION@/${VERSION%-*}/g" -e "s/@ARCH@/$PKGARCH/" \

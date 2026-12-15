@@ -1,16 +1,33 @@
 #!/bin/sh
-# renku-doctor.sh -- read-only health check of a RenkuOS/Haiku installation's
+# renku-doctor.sh -- health check of a RenkuOS/Haiku installation's
 # packages, for the failures that have actually stopped a machine booting.
 #
-#   sh renku-doctor.sh [--quick] [--repos]
+#   sh renku-doctor.sh [--quick] [--repos] [--fix [--yes]]
 #
 #   --quick   skip the dependency check (the slow part: it reads every
 #             active package; about a minute on an Atom)
 #   --repos   also run verify-repo.sh (repository signatures) if it sits
 #             next to this script
+#   --fix     after the checks, offer to MOVE (never delete) two kinds of
+#             findings into ~/renku-doctor-backup/<YYYYMMDD-HHMMSS>/, under
+#             their full paths, with a restore.sh there that moves them back:
+#               - non-packaged files older than the packaged file they shadow
+#                 (in ~/config/non-packaged and /boot/system/non-packaged);
+#               - leftover packages/administrative/transaction-* entries,
+#                 only while no pkgman, HaikuDepot or SoftwareUpdater runs and
+#                 only when the entry is older than the volume's newest
+#                 state_* directory or an hour old.
+#             Asks y/N for each one; nothing else is ever moved.
+#   --yes     with --fix: move every one without asking. Without a terminal
+#             and without --yes, --fix moves nothing.
 #
-# It changes nothing. Each finding is printed as OK, WARN or FAIL, with what
-# to do about it. Exit status: 0 all OK, 1 warnings only, 2 any FAIL.
+# Without --fix it changes nothing. Each finding is printed as OK, WARN or
+# FAIL, with what to do about it. Exit status (of the checks, before any
+# move): 0 all OK, 1 warnings only, 2 any FAIL.
+#
+# Paths listed in ~/config/settings/renku-doctor/keep (one per line, "#"
+# comments, "~/" allowed) are intentional: a shadow or leftover there is
+# reported as INFO and never offered for moving.
 #
 # What it looks for, and why:
 #   - an activated package whose file is missing: the boot loader then cannot
@@ -26,14 +43,16 @@
 #     package that fixed it is installed;
 #   - the boot loader package, free space, and this boot's own verdict.
 #
-# Only the shell and Haiku's `package`/`listimage`/`df` are required; minimal
-# images have no sed, awk or curl.
+# Only the shell and Haiku's `package`/`listimage`/`df` are required (--fix
+# also uses mkdir, mv, date and ps); minimal images have no sed, awk or curl.
 
-QUICK=no; REPOS=no
+QUICK=no; REPOS=no; FIX=no; YES=no
 for a in "$@"; do
 	case "$a" in
 		--quick) QUICK=yes ;;
 		--repos) REPOS=yes ;;
+		--fix) FIX=yes ;;
+		--yes) YES=yes ;;
 		-h|--help) sed_free_help=1 ;;
 		*) echo "unknown option: $a"; exit 64 ;;
 	esac
@@ -44,21 +63,47 @@ if [ -n "${sed_free_help:-}" ]; then
 	done < "$0"
 	exit 0
 fi
+if [ "$YES" = yes ] && [ "$FIX" = no ]; then
+	echo "--yes only goes with --fix"; exit 64
+fi
 
 warns=0; fails=0
 ok()   { printf 'OK    %s\n' "$*"; }
 warn() { printf 'WARN  %s\n' "$*"; warns=$((warns + 1)); }
 fail() { printf 'FAIL  %s\n' "$*"; fails=$((fails + 1)); }
+info() { printf 'INFO  %s\n' "$*"; }
 hint() { printf '      -> %s\n' "$*"; }
 
 T=/tmp/renku-doctor.$$
 mkdir -p "$T" || exit 3
 trap 'rm -rf "$T"' EXIT
 
-HOME_CONFIG=/boot/home/config
-# RENKU_DOCTOR_VOLUMES points the package checks at other directories laid out
-# like a volume (packages/, packages/administrative/), for testing.
-VOLUMES=${RENKU_DOCTOR_VOLUMES:-"/boot/system $HOME_CONFIG"}
+# RENKU_DOCTOR_SYSTEM and RENKU_DOCTOR_HOME stand in for /boot/system and
+# /boot/home, and RENKU_DOCTOR_VOLUMES points the package checks at other
+# directories laid out like a volume (packages/, packages/administrative/):
+# all three for testing.
+SYSTEM=${RENKU_DOCTOR_SYSTEM:-/boot/system}
+HOME_DIR=${RENKU_DOCTOR_HOME:-/boot/home}
+HOME_CONFIG=$HOME_DIR/config
+VOLUMES=${RENKU_DOCTOR_VOLUMES:-"$SYSTEM $HOME_CONFIG"}
+KEEP=$HOME_CONFIG/settings/renku-doctor/keep
+NL='
+'
+
+# The keep list, one path per line between newlines, "~/" expanded.
+KEEPLIST=$NL
+if [ -f "$KEEP" ]; then
+	while read -r l || [ -n "$l" ]; do
+		case "$l" in ''|'#'*) continue ;; '~/'*) l="$HOME_DIR/${l#\~/}" ;; esac
+		while case "$l" in */) true ;; *) false ;; esac; do l=${l%/}; done
+		KEEPLIST="$KEEPLIST$l$NL"
+	done < "$KEEP"
+fi
+kept() { case "$KEEPLIST" in *"$NL$1$NL"*) return 0 ;; esac; return 1; }
+
+# --fix candidates, "kind<TAB>path" lines
+: > "$T/fix"
+candidate() { printf '%s\t%s\n' "$1" "$2" >> "$T/fix"; }
 
 # ---------------------------------------------------------------------------
 # helpers
@@ -160,21 +205,89 @@ for vol in $VOLUMES; do
 done
 
 # 2. leftover transactions
+# A transaction-* entry is pkgman's (or HaikuDepot's) download area while a
+# change is being made; package_daemon removes it when the change is done.
+# --fix offers to move one only when it is plainly abandoned: no package tool
+# is running, and it did not change since the volume's last completed change
+# (its newest state_* directory) or within the last hour.
+
+# Prints why a leftover may still be in use or must not be moved; nothing
+# when --fix may offer it.
+tx_reason() {	# entry volume
+	tools=
+	# Haiku's ps lists every team; elsewhere (tests) ps -A does. Haiku's
+	# would take -A for a team name and list nothing.
+	case "$(uname -s)" in Haiku) psall=ps ;; *) psall="ps -A" ;; esac
+	if $psall > "$T/ps" 2>/dev/null; then
+		while IFS= read -r l; do
+			case "$l" in
+				*pkgman*) tools="${tools}pkgman " ;;
+				*HaikuDepot*) tools="${tools}HaikuDepot " ;;
+				*SoftwareUpdater*) tools="${tools}SoftwareUpdater " ;;
+			esac
+		done < "$T/ps"
+	else
+		tools="(ps failed) "
+	fi
+	# a reference file an hour old: GNU touch, else BSD
+	: > "$T/hourago"
+	touch -d '1 hour ago' "$T/hourago" 2>/dev/null \
+		|| touch -A -010000 "$T/hourago" 2>/dev/null || rm -f "$T/hourago"
+	if [ -n "$tools" ]; then
+		printf 'running now: %s' "$tools"; return
+	fi
+	for n in "$1" "$1"/*; do
+		case "${n##*/}" in haiku-*|haiku_x86-*|haiku_loader*)
+			printf 'holds a system package (%s); move it by hand if you are sure' "${n##*/}"; return ;;
+		esac
+	done
+	state=
+	for s in "$2"/packages/administrative/state_*; do
+		[ -d "$s" ] || continue
+		if [ -z "$state" ] || [ "$s" -nt "$state" ]; then state=$s; fi
+	done
+	[ -n "$state" ] && ! newer_any "$1" "$state" && return
+	[ -f "$T/hourago" ] && ! newer_any "$1" "$T/hourago" && return
+	printf 'changed within the last hour, after the last completed change: it may be in use'
+}
+newer_any() {	# path reference
+	[ "$1" -nt "$2" ] && return 0
+	[ -d "$1" ] || return 1
+	for n in "$1"/*; do [ "$n" -nt "$2" ] && return 0; done
+	return 1
+}
+
 for vol in $VOLUMES; do
 	for d in "$vol"/packages/administrative/transaction-*; do
-		[ -d "$d" ] || continue
-		files=0
-		for p in "$d"/*; do
-			[ -e "$p" ] || continue
-			files=$((files + 1))
-			if package list -i "$p" >/dev/null 2>"$T/err"; then
-				warn "leftover transaction file: $p"
+		[ -e "$d" ] || [ -L "$d" ] || continue
+		if kept "$d"; then
+			info "leftover transaction entry kept (listed in $KEEP): $d"
+			continue
+		fi
+		if [ -d "$d" ]; then
+			files=0
+			for p in "$d"/*; do
+				[ -e "$p" ] || continue
+				files=$((files + 1))
+				if package list -i "$p" >/dev/null 2>"$T/err"; then
+					warn "leftover transaction file: $p"
+				else
+					warn "leftover transaction file, incomplete: $p ($(cat "$T/err"))"
+				fi
+			done
+			[ $files -eq 0 ] && warn "empty leftover transaction directory: $d"
+		else
+			warn "leftover transaction file: $d"
+		fi
+		hint "an interrupted install; nothing uses it. Move it out of administrative/ once the system is healthy (renku-doctor --fix)"
+		if [ "$FIX" = yes ]; then
+			why=$(tx_reason "$d" "$vol")
+			if [ -z "$why" ]; then
+				candidate transaction "$d"
 			else
-				warn "leftover transaction file, incomplete: $p ($(cat "$T/err"))"
+				hint "--fix will not offer it: $why"
 			fi
-		done
-		[ $files -eq 0 ] && warn "empty leftover transaction directory: $d"
-		hint "an interrupted install; nothing uses it. Move it out of administrative/ once the system is healthy"
+		fi
 	done
 done
 
@@ -197,39 +310,42 @@ else
 fi
 
 # 4. non-packaged files shadowing packaged ones
-for np in /boot/system/non-packaged "$HOME_CONFIG/non-packaged"; do
+for np in "$SYSTEM/non-packaged" "$HOME_CONFIG/non-packaged"; do
 	for sub in add-ons/kernel/drivers/bin add-ons/media add-ons/input_server/devices \
 		add-ons/input_server/filters add-ons/input_server/methods add-ons/Translators \
 		add-ons/accelerants servers lib bin; do
 		[ -d "$np/$sub" ] || continue
 		for f in "$np/$sub"/*; do
 			[ -f "$f" ] || continue
-			pkgd="/boot/system/$sub/${f##*/}"
+			pkgd="$SYSTEM/$sub/${f##*/}"
 			[ -e "$pkgd" ] || continue
-			if [ "$pkgd" -nt "$f" ]; then
+			if kept "$f"; then
+				info "non-packaged file overrides $pkgd, kept on purpose (listed in $KEEP): $f"
+			elif [ "$pkgd" -nt "$f" ]; then
 				warn "older non-packaged file shadows a newer packaged one: $f"
-				hint "packaged copy $pkgd is newer; move $f away unless it carries a fix the package lacks"
+				hint "packaged copy $pkgd is newer; move $f away (renku-doctor --fix) unless it carries a fix the package lacks -- then add its path to $KEEP"
+				candidate shadow "$f"
 			else
 				warn "non-packaged file overrides a packaged one: $f"
-				hint "intended for a test? remove it once the fix ships in a package"
+				hint "intended for a test? remove it once the fix ships in a package, or add its path to $KEEP"
 			fi
 		done
 	done
 done
-if [ -f /boot/system/settings/packages ]; then
-	warn "package entries are blocked in /boot/system/settings/packages"
+if [ -f "$SYSTEM/settings/packages" ]; then
+	warn "package entries are blocked in $SYSTEM/settings/packages"
 	hint "a blocklist hides a path, not a version: it also hides a fixed copy shipped later"
 fi
 
 # 5. boot loader (BIOS machines boot the haiku_loader package's file)
-active_files /boot/system > "$T/active"
+active_files "$SYSTEM" > "$T/active"
 loaders=0
 while IFS= read -r f; do
 	case "$f" in haiku_loader*) loaders=$((loaders + 1)); lf=$f ;; esac
 done < "$T/active"
 case $loaders in
 	1) ok "boot loader package active: $lf" ;;
-	0) if [ -d /boot/system/packages ]; then
+	0) if [ -d "$SYSTEM/packages" ]; then
 		warn "no haiku_loader package is activated (fine on EFI-only installs)"
 	   fi ;;
 	*) fail "$loaders haiku_loader packages are activated; keep exactly one" ;;
@@ -293,6 +409,129 @@ if [ "$REPOS" = yes ]; then
 fi
 
 echo "--- $fails FAIL, $warns WARN"
-[ $fails -gt 0 ] && exit 2
-[ $warns -gt 0 ] && exit 1
-exit 0
+status=0
+[ $warns -gt 0 ] && status=1
+[ $fails -gt 0 ] && status=2
+[ "$FIX" = yes ] || exit $status
+
+# ---------------------------------------------------------------------------
+# --fix: move what was offered into a dated backup folder
+
+# The last guard before a move: only these places, never a package file.
+movable() {	# kind path
+	case "$2" in /*) ;; *) return 1 ;; esac
+	case "$2" in */../*|*/./*|*/..|*/.) return 1 ;; esac
+	[ -e "$2" ] || [ -L "$2" ] || return 1
+	kept "$2" && return 1
+	case "$1" in
+		shadow)
+			case "$2" in
+				"$SYSTEM/non-packaged/"*|"$HOME_CONFIG/non-packaged/"*) ;;
+				*) return 1 ;;
+			esac
+			[ -f "$2" ] || return 1
+			case "${2##*/}" in *.hpkg) return 1 ;; esac ;;
+		transaction)
+			for v in $VOLUMES; do
+				case "$2" in "$v/packages/administrative/transaction-"*)
+					rest=${2#"$v/packages/administrative/transaction-"}
+					case "$rest" in */*) return 1 ;; esac
+					return 0 ;;
+				esac
+			done
+			return 1 ;;
+		*) return 1 ;;
+	esac
+	return 0
+}
+
+# Single-quotes a string for the shell, with no sed.
+quote() {
+	q=; r=$1
+	while :; do
+		case "$r" in
+			*"'"*) q="$q${r%%"'"*}'\''"; r=${r#*"'"} ;;
+			*) q="$q$r"; break ;;
+		esac
+	done
+	printf "'%s'" "$q"
+}
+
+n=0
+while IFS= read -r l; do n=$((n + 1)); done < "$T/fix"
+echo
+if [ $n -eq 0 ]; then
+	echo "--fix: nothing to move"
+	exit $status
+fi
+if [ "$YES" = no ] && [ ! -t 0 ]; then
+	echo "--fix: $n item(s) could be moved, but there is no terminal to ask on and no --yes: nothing moved"
+	hint "run renku-doctor --fix in Terminal, or add --yes to move them all"
+	exit $status
+fi
+
+stamp=$(date +%Y%m%d-%H%M%S 2>/dev/null) || stamp=
+[ -n "$stamp" ] || stamp=backup-$$
+BACKUP="$HOME_DIR/renku-doctor-backup/$stamp"
+[ -e "$BACKUP" ] && BACKUP="$BACKUP-$$"
+echo "--fix: $n item(s) can be moved (not deleted) to $BACKUP"
+
+moved=0; skipped=0
+# the answers come from stdin, so the list is read from another descriptor
+exec 3< "$T/fix"
+while IFS='	' read -r kind path <&3; do
+	if ! movable "$kind" "$path"; then
+		echo "      not moved (gone, or outside what --fix may touch): $path"
+		skipped=$((skipped + 1)); continue
+	fi
+	if [ "$kind" = transaction ]; then
+		why=
+		for v in $VOLUMES; do
+			case "$path" in "$v/"*) why=$(tx_reason "$path" "$v") ;; esac
+		done
+		if [ -n "$why" ]; then
+			echo "      not moved now: $path ($why)"
+			skipped=$((skipped + 1)); continue
+		fi
+	fi
+	if [ "$YES" = no ]; then
+		case "$kind" in
+			shadow) printf 'Move the older non-packaged file %s? [y/N] ' "$path" ;;
+			*) printf 'Move the leftover transaction entry %s? [y/N] ' "$path" ;;
+		esac
+		ans=
+		read -r ans || ans=
+		case "$ans" in y|Y|yes|YES|Yes) ;; *) skipped=$((skipped + 1)); continue ;; esac
+	fi
+	dest="$BACKUP$path"
+	if [ ! -d "$BACKUP" ]; then
+		mkdir -p "$BACKUP" || { echo "--fix: cannot create $BACKUP"; break; }
+		{
+			echo '#!/bin/sh'
+			echo "# Written by renku-doctor --fix: moves what it moved here back."
+			echo '#   sh restore.sh'
+			echo 'case "$0" in */*) here=${0%/*} ;; *) here=. ;; esac'
+			echo 'r() {'
+			echo '	if [ -e "$2" ] || [ -L "$2" ]; then echo "exists, left alone: $2"; return 1; fi'
+			echo '	mkdir -p "${2%/*}" && mv "$here/$1" "$2" && echo "restored: $2"'
+			echo '}'
+		} > "$BACKUP/restore.sh"
+		chmod 755 "$BACKUP/restore.sh" 2>/dev/null
+	fi
+	if mkdir -p "${dest%/*}" && mv "$path" "$dest"; then
+		printf 'r %s %s\n' "$(quote "${path#/}")" "$(quote "$path")" >> "$BACKUP/restore.sh"
+		echo "      moved: $path"
+		moved=$((moved + 1))
+	else
+		echo "      could not move: $path"
+		skipped=$((skipped + 1))
+	fi
+done
+exec 3<&-
+
+if [ $moved -gt 0 ]; then
+	echo "--fix: moved $moved, left $skipped; to undo: sh $BACKUP/restore.sh"
+else
+	echo "--fix: nothing moved"
+fi
+exit $status

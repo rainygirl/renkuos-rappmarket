@@ -19,6 +19,7 @@ Installed packages that have a newer version in a repository are marked **update
   To check a machine by hand, download [verify-repo.sh](https://pkgman.rainygirl.com/verify-repo.sh) and run `sh verify-repo.sh`; it prints the same fingerprint.
 - **Safe changes.** Every change is first asked of pkgman without carrying it out. If pkgman would also remove packages you did not ask to remove, downgrade others, or touch the system package (`haiku`, `haiku_loader`, `haiku_x86`), R AppMarket stops and lists those changes.
 - **Revert.** Haiku keeps the packages each change replaced (in `/boot/system/packages/administrative/state_*`). When it kept an older version of an installed package, select the package and click **Revert to &lt;version&gt;**.
+- **Health check.** The package also installs `renku-doctor`, a check of the installed packages for what has stopped machines booting (a missing activated package, unmet requirements, leftover transactions, old drivers left in `non-packaged`). It runs quietly a minute after each login and shows a notification only when something is wrong; the last report is in `~/config/settings/renku-doctor/last.txt`, and `echo off > ~/config/settings/renku-doctor/boot_check` turns it off. `renku-doctor --fix` offers to move (never delete) old non-packaged files and leftover transactions into `~/renku-doctor-backup/`, with a `restore.sh` that puts them back; paths listed in `~/config/settings/renku-doctor/keep` are left alone.
 
 ## Bundles
 

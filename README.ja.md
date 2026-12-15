@@ -19,6 +19,7 @@ R AppMarketを使うと、Terminalで`pkgman`コマンドを打たなくても�
   手動で確認するには [verify-repo.sh](https://pkgman.rainygirl.com/verify-repo.sh) をダウンロードして `sh verify-repo.sh` を実行してください。同じフィンガープリントが表示されます。
 - **安全な変更。** どの変更もまず実行せずに pkgman に問い合わせます。要求していないパッケージの削除、ほかのパッケージのダウングレード、システムパッケージ (`haiku`、`haiku_loader`、`haiku_x86`) の変更が含まれる場合、R AppMarket は中止してその変更を一覧表示します。
 - **元に戻す。** Haiku は変更のたびに置き換えたパッケージを保管します (`/boot/system/packages/administrative/state_*`)。インストール済みパッケージの以前のバージョンが残っていれば、パッケージを選んで **&lt;バージョン&gt; に戻す** をクリックします。
+- **ヘルスチェック。** パッケージには `renku-doctor` も入っています。実際に起動を妨げた問題 (有効化されたパッケージファイルの欠落、満たされない依存関係、残ったトランザクション、`non-packaged` に残った古いドライバー) を調べます。ログインのたびに 1 分後に静かに実行され、問題があるときだけ通知を表示します。最後の結果は `~/config/settings/renku-doctor/last.txt` にあり、`echo off > ~/config/settings/renku-doctor/boot_check` で無効にできます。`renku-doctor --fix` は古い non-packaged ファイルと残ったトランザクションを削除せずに `~/renku-doctor-backup/` へ移すか 1 件ずつ尋ね、元に戻す `restore.sh` も残します。`~/config/settings/renku-doctor/keep` に書いたパスには触れません。
 
 ## おすすめセット
 

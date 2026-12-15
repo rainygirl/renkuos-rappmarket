@@ -19,6 +19,7 @@ R AppMarket은 Terminal에 `pkgman` 명령을 직접 치지 않고도, 창 하�
   직접 확인하려면 [verify-repo.sh](https://pkgman.rainygirl.com/verify-repo.sh)를 내려받아 `sh verify-repo.sh`를 실행하세요. 같은 지문이 출력됩니다.
 - **안전한 변경.** 모든 변경은 먼저 pkgman에 실행하지 않고 물어봅니다. 요청하지 않은 패키지를 제거하거나 다른 패키지를 이전 버전으로 내리거나 시스템 패키지(`haiku`, `haiku_loader`, `haiku_x86`)를 건드리게 되면, R AppMarket은 중단하고 그 변경 목록을 보여 줍니다.
 - **되돌리기.** Haiku는 변경할 때마다 교체된 패키지를 보관합니다(`/boot/system/packages/administrative/state_*`). 설치된 패키지의 이전 버전이 남아 있으면 패키지를 고르고 **&lt;버전&gt;(으)로 되돌리기**를 누르세요.
+- **상태 점검.** 패키지와 함께 `renku-doctor`가 설치됩니다. 실제로 부팅을 막았던 문제(활성화된 패키지 파일 누락, 충족되지 않은 의존성, 남은 트랜잭션, `non-packaged`에 남은 오래된 드라이버)를 점검합니다. 로그인할 때마다 1분 뒤 조용히 실행되고, 문제가 있을 때만 알림을 띄웁니다. 마지막 결과는 `~/config/settings/renku-doctor/last.txt`에 있고, `echo off > ~/config/settings/renku-doctor/boot_check`로 끌 수 있습니다. `renku-doctor --fix`는 오래된 non-packaged 파일과 남은 트랜잭션을 지우지 않고 `~/renku-doctor-backup/`으로 옮길지 하나씩 묻고, 되돌리는 `restore.sh`를 함께 남깁니다. `~/config/settings/renku-doctor/keep`에 적은 경로는 건드리지 않습니다.
 
 ## 추천 묶음
 

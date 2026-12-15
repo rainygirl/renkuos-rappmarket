@@ -1,0 +1,9 @@
+# R AppMarket: the package health check, once per login, a minute after the
+# desktop starts (renku-doctor-boot waits). It notifies only on a FAIL.
+# Turn it off with: echo off > ~/config/settings/renku-doctor/boot_check
+target desktop {
+	job x-vnd.renku-doctor-boot {
+		launch /bin/sh /boot/system/data/rappmarket/renku-doctor-boot
+		no_safemode
+	}
+}
