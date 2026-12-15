@@ -20,7 +20,8 @@
 //
 // Also the app's own small text formats: the history of what it changed
 // (AppendHistory, ParseHistory) and a repository's changelogs
-// (ParseChangelog, ChangelogSince).
+// (ParseChangelog, ChangelogSince; shown only when the signed list names
+// them: ChangelogListedPath, VerifiedChangelog).
 //
 // Plain C++98 and std::string only, no Haiku API: the same code builds with
 // gcc2 and on a development host, where tests/safeops_test.cpp runs it.
@@ -892,6 +893,62 @@ AppendHistory(const std::string& path, const std::vector<HistoryEntry>& entries,
 // UTF-8: blocks that start with a line "== <version>-<revision>", the text
 // about that version below it. Anything before the first such line is
 // ignored.
+//
+// A changelog is shown only when the repository's signed SHA256SUMS lists
+// it, as "changelogs/<package>.txt" or "changelogs/<package>.<lang>.txt",
+// with the sha256 of the file downloaded: one that is missing, unlisted or
+// different is not shown (and no error is: a repository need not have any).
+
+// The path SHA256SUMS lists a changelog under; empty when the package name
+// or the language code could make anything but a plain file name.
+inline std::string
+ChangelogListedPath(const std::string& name, const std::string& language)
+{
+	if (name.empty() || name[0] == '.' || name.size() > 200
+			|| name.find("..") != std::string::npos)
+		return std::string();
+	for (size_t i = 0; i < name.size(); i++) {
+		unsigned char c = (unsigned char)name[i];
+		if (!isalnum(c) && c != '_' && c != '-' && c != '.' && c != '+')
+			return std::string();
+	}
+	if (!language.empty()) {
+		if (language.size() < 2 || language.size() > 3)
+			return std::string();
+		for (size_t i = 0; i < language.size(); i++) {
+			if (!islower((unsigned char)language[i]))
+				return std::string();
+		}
+	}
+	std::string path("changelogs/");
+	path += name;
+	if (!language.empty())
+		path += "." + language;
+	return path + ".txt";
+}
+
+
+static const size_t kMaxChangelogSize = 1048576;
+
+// The text of the changelog downloaded to filePath, into *text, when
+// `sums` (a signed list) lists it as listedPath with that file's sha256 and
+// it is not over kMaxChangelogSize. False, *text empty, otherwise.
+inline bool
+VerifiedChangelog(const SignedSums& sums, const std::string& listedPath,
+	const std::string& filePath, std::string* text)
+{
+	text->erase();
+	if (listedPath.empty())
+		return false;
+	std::string contents;
+	if (!ReadFile(filePath, &contents) || contents.empty()
+			|| contents.size() > kMaxChangelogSize)
+		return false;
+	if (!SumsAllow(sums, listedPath, FileSha256(filePath)))
+		return false;
+	*text = contents;
+	return true;
+}
 
 struct ChangelogEntry {
 	std::string version;

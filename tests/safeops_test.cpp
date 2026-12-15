@@ -3,7 +3,9 @@
 //
 //   safeops_test <dir> <base URL>
 //       <dir> holds SHA256SUMS, SHA256SUMS.sig, repo and one package file,
-//       package.hpkg, listed as packages/<name> in a file "package-path";
+//       package.hpkg, listed as packages/<name> in a file "package-path",
+//       and, when the list names a changelog, changelog.txt, listed as the
+//       path in "changelog-path";
 //       <base URL> is the repository they came from
 #include "../SafeOps.h"
 
@@ -598,6 +600,71 @@ TestChangelog()
 }
 
 
+static void
+TestSignedChangelog(const std::string& dir)
+{
+	Check(ChangelogListedPath("rappmarket", "") == "changelogs/rappmarket.txt"
+			&& ChangelogListedPath("rappmarket_x86", "ko") == "changelogs/rappmarket_x86.ko.txt"
+			&& ChangelogListedPath("lib+c-1.0", "es") == "changelogs/lib+c-1.0.es.txt",
+		"signed changelog: listed path for a package, with and without a language");
+	Check(ChangelogListedPath("", "").empty() && ChangelogListedPath("../repo", "").empty()
+			&& ChangelogListedPath("a/b", "").empty() && ChangelogListedPath(".hidden", "").empty()
+			&& ChangelogListedPath("a b", "").empty() && ChangelogListedPath("ok", "KO").empty()
+			&& ChangelogListedPath("ok", "k").empty() && ChangelogListedPath("ok", "ko/x").empty(),
+		"signed changelog: no path for names or languages that are not plain");
+
+	std::string work = MakeTempDir();
+	std::string file = work + "/downloaded";
+	std::string body = "== 1.2.4-1\n- Signed changelogs\n\n== 1.2.3-1\n- Before\n";
+	WriteFile(file, body);
+	std::string hash = FileSha256(file);
+	SignedSums sums;
+	sums.insert(std::make_pair(std::string("changelogs/rappmarket.txt"),
+		std::string("0000000000000000000000000000000000000000000000000000000000000000")));
+	sums.insert(std::make_pair(std::string("changelogs/rappmarket.txt"), hash));
+	std::string text = "left over";
+	Check(VerifiedChangelog(sums, "changelogs/rappmarket.txt", file, &text) && text == body,
+		"signed changelog: listed with its sha256 (among others): shown");
+	Check(!VerifiedChangelog(sums, "changelogs/rappmarket.ko.txt", file, &text) && text.empty(),
+		"signed changelog: the file under another name is not shown");
+	Check(!VerifiedChangelog(sums, "", file, &text) && text.empty(),
+		"signed changelog: no listed path, nothing shown");
+	WriteFile(file, body + "- slipped in\n");
+	Check(!VerifiedChangelog(sums, "changelogs/rappmarket.txt", file, &text) && text.empty(),
+		"signed changelog: a changed file is not shown");
+	Check(!VerifiedChangelog(sums, "changelogs/rappmarket.txt", work + "/missing", &text)
+			&& text.empty(),
+		"signed changelog: a missing file is nothing to show, not an error");
+	WriteFile(file, "");
+	sums.insert(std::make_pair(std::string("changelogs/empty.txt"), FileSha256(file)));
+	Check(!VerifiedChangelog(sums, "changelogs/empty.txt", file, &text),
+		"signed changelog: an empty file shows nothing");
+	std::string big(kMaxChangelogSize + 1, 'x');
+	WriteFile(file, big);
+	sums.insert(std::make_pair(std::string("changelogs/big.txt"), FileSha256(file)));
+	Check(!VerifiedChangelog(sums, "changelogs/big.txt", file, &text),
+		"signed changelog: over 1 MiB is not shown even when listed");
+	RemoveTree(work);
+
+	// a changelog the live list names, when it names one
+	std::string listed;
+	if (!ReadFile(dir + "/changelog-path", &listed) || Trim(listed).empty()) {
+		printf("skip  signed changelog: the live list names no changelog yet\n");
+		return;
+	}
+	listed = Trim(listed);
+	SignedSums live;
+	std::string liveWork = MakeTempDir();
+	VerifySumsFiles(dir + "/SHA256SUMS", dir + "/SHA256SUMS.sig", kSigningKeyPEM, liveWork,
+		&live);
+	Check(VerifiedChangelog(live, listed, dir + "/changelog.txt", &text) && !text.empty(),
+		"signed changelog: the live repository's listed changelog verifies");
+	Check(!VerifiedChangelog(live, listed + ".other", dir + "/changelog.txt", &text),
+		"signed changelog: ...and not under another name");
+	RemoveTree(liveWork);
+}
+
+
 int
 main(int argc, char** argv)
 {
@@ -616,6 +683,7 @@ main(int argc, char** argv)
 	TestAlreadyCurrent();
 	TestHistory();
 	TestChangelog();
+	TestSignedChangelog(argv[1]);
 	TestSignature(argv[1]);
 	TestBackupKey();
 	TestFiles(argv[1]);

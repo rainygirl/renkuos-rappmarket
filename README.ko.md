@@ -25,7 +25,7 @@ R AppMarket은 Terminal에 `pkgman` 명령을 직접 치지 않고도, 창 하�
 - **안전한 변경.** 모든 변경은 먼저 pkgman에 실행하지 않고 물어봅니다. 요청하지 않은 패키지를 제거하거나 다른 패키지를 이전 버전으로 내리거나 시스템 패키지(`haiku`, `haiku_loader`, `haiku_x86`)를 건드리게 되면, R AppMarket은 중단하고 그 변경 목록을 보여 줍니다.
 - **되돌리기.** Haiku는 변경할 때마다 교체된 패키지를 보관합니다(`/boot/system/packages/administrative/state_*`). 설치된 패키지의 이전 버전이 남아 있으면 패키지를 고르고 **&lt;버전&gt;(으)로 되돌리기**를 누르세요.
 - **기록.** **파일 > 기록**에는 R AppMarket이 실행한 설치, 업데이트, 제거, 되돌리기가 최근 것부터 모두 나옵니다(`~/config/settings/RAppMarket_history`에 최근 1000개까지 보관). 항목을 고르고 **이 변경 이전으로 되돌리기**를 누르면 그 변경 전의 버전을 다시 설치합니다. 시스템이 그 파일을 보관하고 있을 때만 가능하며, 없으면 버튼이 회색으로 바뀝니다.
-- **상태 점검.** 패키지와 함께 `renku-doctor`가 설치됩니다. 실제로 부팅을 막았던 문제(활성화된 패키지 파일 누락, 충족되지 않은 의존성, 남은 트랜잭션, `non-packaged`에 남은 오래된 드라이버)를 점검합니다. 로그인할 때마다 1분 뒤 조용히 실행되고, 문제가 있을 때만 알림을 띄웁니다. 마지막 결과는 `~/config/settings/renku-doctor/last.txt`에 있고, `echo off > ~/config/settings/renku-doctor/boot_check`로 끌 수 있습니다. `renku-doctor --fix`는 오래된 non-packaged 파일과 남은 트랜잭션을 지우지 않고 `~/renku-doctor-backup/`으로 옮길지 하나씩 묻고, 되돌리는 `restore.sh`를 함께 남깁니다. `~/config/settings/renku-doctor/keep`에 적은 경로는 건드리지 않습니다.
+- **상태 점검.** 패키지와 함께 `renku-doctor`가 설치됩니다. 실제로 부팅을 막았던 문제(활성화된 패키지 파일 누락, 충족되지 않은 의존성, 남은 트랜잭션, `non-packaged`에 남은 오래된 드라이버)를 점검합니다. 로그인할 때마다 1분 뒤 조용히 실행되고, 문제가 있을 때만 알림을 띄웁니다. 마지막 결과는 `~/config/settings/renku-doctor/last.txt`에 있고, `echo off > ~/config/settings/renku-doctor/boot_check`로 끌 수 있습니다. `renku-doctor --fix`는 오래된 non-packaged 파일과 남은 트랜잭션을 지우지 않고 `~/renku-doctor-backup/`으로 옮길지 하나씩 묻고, 되돌리는 `restore.sh`를 함께 남깁니다. `~/config/settings/renku-doctor/keep`에 적은 경로는 건드리지 않습니다. 있을 수 없는 load average(단일 코어 기계의 커널 버그), 너무 느리게 가는 시스템 시계, 어떤 드라이버도 잡지 않은 USB 장치도 경고합니다(웹캠은 안내만 하고, keep 파일에 `usb:<vid>:<pid>`를 적으면 그 장치는 조용해집니다).
 
 ## 추천 묶음
 
@@ -91,7 +91,7 @@ sh /tmp/install.sh
 
 R AppMarket은 저장소마다 `packages.txt`(한 줄에 패키지 이름 하나)를 읽어 목록을 만들고, 나머지는 pkgman이 내려받는 파일(`repo`, `repo.info`, `packages/`)에서 읽습니다. 저장소는 그 옆에 패키지마다 다음 두 파일을 둘 수 있습니다. 둘 다 선택 사항이며, 없으면 아무것도 표시하지 않습니다.
 
-- `changelogs/<패키지>.txt`: UTF-8 텍스트. `== <버전>-<리비전>` 줄로 시작하는 블록마다 그 버전에서 바뀐 점을 적습니다. 설치된 패키지에 업데이트가 있으면 설치된 버전보다 새롭고 저장소 버전을 넘지 않는 블록이 설명 아래에 나옵니다. 번역본은 같은 곳에 `changelogs/<패키지>.<언어>.txt`(`ko`, `ja`, `it`, `fr`, `es`)로 두면 그 언어에서 대신 사용합니다.
+- `changelogs/<패키지>.txt`: UTF-8 텍스트. `== <버전>-<리비전>` 줄로 시작하는 블록마다 그 버전에서 바뀐 점을 적습니다. 설치된 패키지에 업데이트가 있으면 설치된 버전보다 새롭고 저장소 버전을 넘지 않는 블록이 설명 아래에 나옵니다. 번역본은 같은 곳에 `changelogs/<패키지>.<언어>.txt`(`ko`, `ja`, `it`, `fr`, `es`)로 두면 그 언어에서 대신 사용합니다. 1.2.4부터는 저장소의 서명된 `SHA256SUMS`에 그 파일(`changelogs/<패키지>.txt` 또는 `changelogs/<패키지>.<언어>.txt`)이 받은 파일의 sha256과 함께 올라 있을 때만 변경 기록을 보여 줍니다. 파일이 없거나, 목록에 없거나, 내용이 다르면 아무것도 표시하지 않습니다.
 
   ```
   == 1.2.0-1

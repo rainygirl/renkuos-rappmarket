@@ -2286,9 +2286,14 @@ IconThreadFunc(void* data)
 // Optional files next to a repository's packages (see README, "Repository
 // format"): <repo>/changelogs/<package>.txt (or <package>.<lang>.txt) and
 // <repo>/screenshots/<package>.png. A missing file just means there is
-// nothing to show. RAPPMARKET_EXTRAS_URL, when set, is used in place of the
-// repository URL for both (for testing them before they are published; curl
-// also takes file:// URLs).
+// nothing to show. A changelog is shown only when the repository's signed
+// SHA256SUMS lists it with the sha256 of the file downloaded (see SafeOps.h,
+// VerifiedChangelog): a repository without a signed list shows none.
+// RAPPMARKET_EXTRAS_URL, when set, is used in place of the repository URL
+// for both (for testing them before they are published; curl also takes
+// file:// URLs); the SHA256SUMS and SHA256SUMS.sig the changelog is checked
+// against then come from there too, and must still verify with a trusted
+// key.
 
 static BString
 ExtrasBase(const BString& repoUrl)
@@ -2310,33 +2315,73 @@ struct ExtraJob {
 };
 
 
-// Fetches the package's changelog (the UI language's when there is one) and
-// sends kMsgChangelogDone with its text, empty when there is none.
+// The signed list a changelog of `repoUrl` is checked against, into *sums:
+// RAPPMARKET_EXTRAS_URL's when that is set, else the repository's (the
+// session's copy, or with `refetch` a fresh one). False when there is none
+// that verifies.
+static bool
+ChangelogSums(const BString& repoUrl, bool refetch, safeops::SignedSums* sums)
+{
+	const char* override = getenv("RAPPMARKET_EXTRAS_URL");
+	if (override != NULL && override[0] != '\0') {
+		BString base(ExtrasBase(repoUrl));
+		return safeops::FetchSignedSums(base.String(), sums) == safeops::kSignatureOK;
+	}
+	std::string url = safeops::SignedRepoURL(repoUrl.String());
+	if (url.empty())
+		return false;
+	return GetSignedSums(url, refetch, sums) == safeops::kSignatureOK;
+}
+
+
+// Fetches the package's changelog (the UI language's when there is one
+// the signed list names, else the English one) and sends kMsgChangelogDone
+// with its text: empty when there is none, or none the signed list vouches
+// for.
 static int32
 ChangelogThreadFunc(void* data)
 {
 	ExtraJob* job = (ExtraJob*)data;
-	BString base = ExtrasBase(job->repoUrl);
-	base << "/changelogs/" << job->name;
-	BStringList urls;
-	const char* language = kLanguageCodes[LanguageIndex()];
-	if (strcmp(language, "en") != 0) {
-		BString localized(base);
-		localized << "." << language << ".txt";
-		urls.Add(localized);
-	}
-	urls.Add(BString(base) << ".txt");
-
 	std::string text;
-	for (int32 i = 0; i < urls.CountStrings() && text.empty(); i++) {
-		int status;
-		std::string cmd("curl -fsS -m 30 --max-filesize 1048576 ");
-		cmd += safeops::Quote(urls.StringAt(i).String());
-		cmd += " < /dev/null 2>/dev/null";
-		std::string output = safeops::Run(cmd, &status);
-		if (status == 0)
-			text = output;
+	BString base = ExtrasBase(job->repoUrl);
+	safeops::SignedSums sums;
+	std::string dir = safeops::MakeTempDir();
+	if (!dir.empty() && safeops::HaveCommand("openssl")
+			&& ChangelogSums(job->repoUrl, false, &sums)) {
+		std::vector<std::string> listed;
+		const char* language = kLanguageCodes[LanguageIndex()];
+		if (strcmp(language, "en") != 0)
+			listed.push_back(safeops::ChangelogListedPath(job->name.String(), language));
+		listed.push_back(safeops::ChangelogListedPath(job->name.String(), ""));
+		std::string file = dir + "/changelog.txt";
+		bool refetched = false;
+		for (size_t i = 0; i < listed.size() && text.empty(); i++) {
+			if (listed[i].empty())
+				continue;
+			int status;
+			safeops::Run("rm -f " + safeops::Quote(file));
+			std::string cmd("curl -fsS -m 30 --max-filesize 1048576 -o ");
+			cmd += safeops::Quote(file) + " ";
+			cmd += safeops::Quote(std::string(base.String()) + "/" + listed[i]);
+			cmd += " < /dev/null > /dev/null 2>&1";
+			safeops::Run(cmd, &status);
+			if (status != 0)
+				continue;	// none in this language (or at all)
+			if (safeops::VerifiedChangelog(sums, listed[i], file, &text))
+				break;
+			// The session's list may predate the file: once more with a
+			// fresh one.
+			if (!refetched) {
+				refetched = true;
+				safeops::SignedSums fresh;
+				if (ChangelogSums(job->repoUrl, true, &fresh)) {
+					sums = fresh;
+					safeops::VerifiedChangelog(sums, listed[i], file, &text);
+				}
+			}
+		}
 	}
+	safeops::RemoveTree(dir);
 
 	BMessage done(kMsgChangelogDone);
 	done.AddString("key", job->key);
@@ -5519,9 +5564,10 @@ private:
 		fDescriptionView->SetText(text.String());
 	}
 
-	// "\n\nWhat's new:\n\n<version>\n<text>..." for an update, when its
-	// changelog has entries newer than the installed version; empty
-	// otherwise (and while it is being fetched).
+	// "\n\nWhat's new:\n\n<version>\n<text>...\n\n(Checked...)" for an
+	// update, when its signed changelog has entries newer than the installed
+	// version, up to the one the update installs; empty otherwise (no
+	// changelog, none the signed list vouches for, or still being fetched).
 	BString _ChangelogText(PackageItem* item)
 	{
 		BString key = _ExtrasKey(item);
@@ -5556,6 +5602,9 @@ private:
 			if (!newer[i].text.empty())
 				text << "\n" << newer[i].text.c_str();
 		}
+		// ChangelogThreadFunc hands over only a changelog the signed list
+		// names with its sha256
+		text << "\n\n" << T(kChangelogSigned);
 		return text;
 	}
 

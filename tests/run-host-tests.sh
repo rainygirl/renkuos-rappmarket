@@ -23,7 +23,13 @@ PKG=$(grep ' packages/' "$W/files/SHA256SUMS" | awk '{print $2}' | sort -u | whi
 done | sort -n | head -1 | cut -d' ' -f2)
 curl -fsS -o "$W/files/package.hpkg" "$BASE/$PKG"
 echo "$PKG" > "$W/files/package-path"
-echo "repository $BASE, package $PKG"
+# A changelog the list names, if it names any (R AppMarket shows only those).
+CL=$(awk '$2 ~ /^changelogs\// {print $2; exit}' "$W/files/SHA256SUMS")
+if [ -n "$CL" ]; then
+	curl -fsS -o "$W/files/changelog.txt" "$BASE/$CL"
+	echo "$CL" > "$W/files/changelog-path"
+fi
+echo "repository $BASE, package $PKG${CL:+, changelog $CL}"
 
 c++ -std=c++98 -Wall -Wextra -o "$W/safeops_test" "$HERE/tests/safeops_test.cpp"
 "$W/safeops_test" "$W/files" "$BASE"

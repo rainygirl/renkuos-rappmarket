@@ -119,6 +119,7 @@ enum StringKey {
 	kHistoryCanRevert,     // "...kept %s %s..." -- name, version
 	kHistoryBusy,
 	kChangelogTitle,       // "What's new:" above an update's changelog
+	kChangelogSigned,      // below it: the changelog matched the signed list
 	kInstalledSize,        // "Installed: %s" -- a size
 	kDownloadSize,         // "Download: %s" -- a size
 	kRepoBadgeUnsigned,    // warning badge: no signature R AppMarket can check
@@ -239,6 +240,7 @@ static const char* kTable[kStringCount][6] = {
 	/* kHistoryCanRevert    */ {"The system kept %s %s: \"Revert to before this\" installs it again in place of the current one.", "시스템이 %s %s을(를) 보관하고 있습니다. [이 변경 이전으로 되돌리기]를 누르면 현재 패키지 대신 다시 설치합니다.", "システムが %s %s を保管しています。「この変更の前に戻す」で現在のものの代わりに再びインストールします。", "Il sistema ha conservato %s %s: \"Ripristina a prima di questa modifica\" lo reinstalla al posto di quello attuale.", "Le système a conservé %s %s : « Revenir à avant ce changement » le réinstalle à la place de l'actuel.", "El sistema conservó %s %s: \"Volver a antes de este cambio\" lo instala de nuevo en lugar del actual."},
 	/* kHistoryBusy         */ {"Another change is running. Try again when it has finished.", "다른 변경이 진행 중입니다. 끝난 뒤에 다시 시도하세요.", "別の変更を実行中です。終わってからもう一度試してください。", "È in corso un'altra modifica. Riprova quando è terminata.", "Un autre changement est en cours. Réessayez quand il sera terminé.", "Hay otro cambio en curso. Vuelva a intentarlo cuando termine."},
 	/* kChangelogTitle      */ {"What's new:", "새로운 점:", "新機能:", "Novità:", "Nouveautés :", "Novedades:"},
+	/* kChangelogSigned     */ {"(Checked against the repository's signed list.)", "(저장소의 서명된 목록으로 확인했습니다.)", "(リポジトリの署名付きリストで確認済みです。)", "(Verificato con l'elenco firmato del repository.)", "(Vérifié avec la liste signée du dépôt.)", "(Comprobado con la lista firmada del repositorio.)"},
 	/* kInstalledSize       */ {"Installed: %s", "설치 크기: %s", "インストールサイズ: %s", "Installato: %s", "Installé : %s", "Instalado: %s"},
 	/* kDownloadSize        */ {"Download: %s", "다운로드: %s", "ダウンロード: %s", "Download: %s", "Téléchargement : %s", "Descarga: %s"},
 	/* kRepoBadgeUnsigned   */ {"unsigned", "서명 없음", "署名なし", "non firmato", "non signé", "sin firma"},
