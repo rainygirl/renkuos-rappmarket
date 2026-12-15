@@ -53,6 +53,14 @@
 #     hide behind a full-screen app), a Debugger left running for more than
 #     RENKU_DOCTOR_DEBUGGER_MINUTES (default 10) between two runs, and crash
 #     reports piling up on the Desktop;
+#   - a load average in the millions (the kernel's count wrapped below zero,
+#     on single-core machines) and a clock that runs far too slow (timed
+#     against a short shell loop, and without --quick against `sleep 2`);
+#   - USB devices no driver takes (hubs skipped; HID, storage, audio,
+#     Bluetooth and the like by their class, vendor drivers by the
+#     vendor:product they list; a webcam, which usb_webcam.media_addon takes
+#     only when the camera is opened, is INFO). A "usb:<vid>:<pid>" line in
+#     the keep list (below) marks one as known to be unused;
 #   - Wi-Fi, on machines that have it: the wireless driver and which copy
 #     of it loads, the *_wifi_firmwares packages the haiku package requires
 #     (one left unactivated on 2026-12-15 raised the problem window), this
@@ -63,12 +71,17 @@
 # RENKU_DOCTOR_PS_FIXTURES names a directory whose files ps and
 # ps-debug_server hold the output of `ps` and `ps -a debug_server`;
 # RENKU_DOCTOR_NOW (seconds since 1970) and RENKU_DOCTOR_UPTIME (a line like
-# uptime's) stand in for the clock (tests).
+# uptime's, load average included) stand in for the clock (tests).
+# RENKU_DOCTOR_CPUS stands in for the number of CPUs, RENKU_DOCTOR_USB_FIXTURES
+# for a directory whose file listusb-v holds `listusb -v` output, and
+# RENKU_DOCTOR_CLOCK_FIXTURES for a file of `date +%s%N` readings, one used
+# per reading (tests).
 #
 # Only the shell and Haiku's `package`/`listimage`/`df` are required (--fix
 # also uses mkdir, mv, date and ps; the Wi-Fi part ifconfig, route and
-# listdev, and grep when there is one); minimal images have no sed, awk or
-# curl.
+# listdev, and grep when there is one; the system part uptime, sysinfo, date,
+# sleep and listusb, and grep -P for the USB id lookup); minimal images have
+# no sed, awk or curl.
 
 QUICK=no; REPOS=no; NET=no; FIX=no; YES=no
 for a in "$@"; do
@@ -695,6 +708,267 @@ if [ $nrep -gt 0 ]; then
 		info "$nrep crash report(s) on the Desktop:${replist%;}"
 	fi
 	hint "read what crashed, then renku-doctor --fix moves them (not deletes) to $CRASHDIR/<date>/"
+fi
+
+# 7c. load average and clock
+# Number of CPUs, from sysinfo's "2 Intel Atom(TM) Z520, revision ..." line.
+ncpu=${RENKU_DOCTOR_CPUS:-}
+if [ -z "$ncpu" ] && command -v sysinfo > /dev/null 2>&1; then
+	sysinfo -cpu 2>/dev/null > "$T/cpu"
+	while read -r k _; do
+		case "$k" in ''|*[!0-9]*) ;; *) ncpu=$k ;; esac
+		break
+	done < "$T/cpu"
+fi
+case "$ncpu" in ''|*[!0-9]*|0) ncpu=1 ;; esac
+# uptime's "load average: 0.77, 0.59, 0.37". A kernel whose scheduler counts
+# a thread out twice on a single-core machine wraps its unsigned count below
+# zero: the averages then read in the millions. Real load stays far below
+# 64 per CPU even under a parallel build.
+if [ -n "${RENKU_DOCTOR_UPTIME:-}" ]; then ut=$RENKU_DOCTOR_UPTIME
+else ut=$(uptime 2>/dev/null) || ut=; fi
+case "$ut" in
+	*"load average"*)
+		la=${ut#*load average*: }; la=${la%%"$NL"*}
+		limit=$((ncpu * 64)); [ $limit -lt 256 ] && limit=256
+		huge=no; shown=
+		for v in $la; do
+			v=${v%,}; whole=${v%%.*}
+			case "$whole" in ''|*[!0-9]*) continue ;; esac
+			shown="$shown $v"
+			# more digits than the shell's arithmetic may take: huge anyway
+			if [ ${#whole} -gt 9 ] || [ "$whole" -gt "$limit" ]; then huge=yes; fi
+		done
+		if [ "$huge" = yes ]; then
+			warn "load average$shown on $ncpu CPU(s): impossible, the kernel's load average wrapped around"
+			hint "a known kernel bug (the scheduler's thread count goes below zero, mostly on single-core machines; its idle-CPU count is off too): update the system packages (SoftwareUpdater, or pkgman update) to a build with the fix"
+		elif [ -n "$shown" ]; then
+			ok "load average$shown ($ncpu CPU(s))"
+		fi ;;
+esac
+
+# The clock user programs read (system_time(): date, sleep, timeouts),
+# against work it cannot speed up: 500 rounds of a shell loop and starting
+# `date` take a millisecond or more on any machine (0.2 s on an Atom), so a clock that barely moves meanwhile
+# runs far too slow (an x86 TSC below 1 GHz once ran system_time_nsecs 65536
+# times too slow). Only then is `sleep` safe to time: without --quick,
+# `sleep 2` must take about 2 seconds of the same clock.
+clk_us() {	# microseconds from date +%s%N; fails without %N
+	if [ -n "${RENKU_DOCTOR_CLOCK_FIXTURES:-}" ]; then
+		cf=$RENKU_DOCTOR_CLOCK_FIXTURES; c=; rest=
+		[ -f "$cf" ] || return 1
+		{ read -r c; while IFS= read -r l; do rest="$rest$l$NL"; done; } < "$cf"
+		printf '%s' "$rest" > "$cf"
+	else
+		c=$(date +%s%N 2>/dev/null)
+	fi
+	case "$c" in ''|*[!0-9]*) return 1 ;; esac
+	[ ${#c} -gt 12 ] || return 1
+	printf '%s' "${c%???}"
+}
+if c0=$(clk_us); then
+	i=0
+	while [ $i -lt 500 ]; do i=$((i + 1)); done
+	c1=$(clk_us) || c1=$c0
+	work=$((c1 - c0))
+	if [ $work -lt 100 ]; then
+		warn "the system clock moved ${work} us while this script ran 500 rounds of a loop and started date (a millisecond or more on any machine): it runs far too slow"
+		hint "timeouts, animations and sleep stretch by the same factor; a kernel/libroot that converts the CPU's time stamp counter wrongly does this (on x86 below 1 GHz). Update the system packages; sysinfo -cpu shows the frequency the kernel measured"
+	elif [ "$QUICK" = yes ]; then
+		ok "the system clock advances (500 loop rounds: $((work / 1000)) ms; sleep not timed: --quick)"
+	else
+		s0=$(clk_us); sleep 2; s1=$(clk_us) || s1=$s0
+		slept=$((s1 - s0))
+		ms=$((slept / 1000))
+		if [ $slept -lt 1500000 ]; then
+			warn "sleep 2 took ${ms} ms by the system clock: timers run ahead of the clock"
+			hint "the kernel's timers and system_time() disagree; update the system packages"
+		elif [ $slept -gt 10000000 ]; then
+			warn "sleep 2 took ${ms} ms by the system clock: timers run behind the clock (or the machine is very busy)"
+			hint "run renku-doctor again when the machine is idle; if it stays, the kernel's timers and system_time() disagree"
+		else
+			ok "the system clock advances (500 loop rounds: $((work / 1000)) ms; sleep 2: $ms ms)"
+		fi
+	fi
+fi
+
+# 7d. USB devices no driver takes
+# listusb -v names every device and its interfaces' classes, but not which
+# driver (if any) took it: that is worked out here. A device is taken when
+#   - one of its interfaces has a class a driver here serves: HID (usb_hid),
+#     mass storage (usb_disk), audio/MIDI (usb_audio, usb_midi), CDC serial
+#     (usb_serial), Bluetooth (h2generic), RNDIS (usb_rndis), printers (the
+#     print server's "USB Port" transport);
+#   - or a USB driver here names its vendor:product (vendor drivers such as
+#     asix88xxx list them; looked up with grep in the driver files).
+# Video (UVC webcams) is taken by usb_webcam.media_addon only when the media
+# server opens the camera: INFO. Hubs are skipped. "usb:<vid>:<pid>" lines in
+# the keep list mark a device as known to be unused: INFO.
+# RENKU_DOCTOR_USB_FIXTURES names a directory whose file listusb-v holds the
+# output of `listusb -v` (tests).
+USBFIX=${RENKU_DOCTOR_USB_FIXTURES:-}
+usb_out() {
+	if [ -n "$USBFIX" ]; then
+		[ -f "$USBFIX/listusb-v" ] || return 1
+		while IFS= read -r l || [ -n "$l" ]; do printf '%s\n' "$l"; done < "$USBFIX/listusb-v"
+	else
+		command -v listusb > /dev/null 2>&1 || return 1
+		listusb -v 2>/dev/null
+	fi
+}
+# the first of these that exists: a driver or add-on, packaged or not
+have_addon() {	# path under add-ons/
+	for b in "$SYSTEM" "$SYSTEM/non-packaged" "$HOME_CONFIG/non-packaged"; do
+		[ -e "$b/add-ons/$1" ] && return 0
+	done
+	return 1
+}
+# USB drivers (files naming the USB bus manager), once, for the id lookup
+USBDRV=; USBDRV_DONE=no; GREP_P=no
+usb_drivers() {
+	[ "$USBDRV_DONE" = yes ] && return
+	USBDRV_DONE=yes
+	command -v grep > /dev/null 2>&1 || return
+	printf 'ab\n' | LC_ALL=C grep -q -a -P '\x61\x62' 2>/dev/null && GREP_P=yes
+	: > "$T/usbdrv"
+	for b in "$SYSTEM" "$SYSTEM/non-packaged" "$HOME_CONFIG/non-packaged"; do
+		for f in "$b"/add-ons/kernel/drivers/bin/*; do
+			[ -f "$f" ] || continue
+			LC_ALL=C grep -q -a "bus_managers/usb" "$f" 2>/dev/null && printf '%s\n' "$f" >> "$T/usbdrv"
+		done
+	done
+}
+# Prints the name of a USB driver whose file holds vid then pid as two
+# little-endian 16-bit words (how driver tables keep them); fails when none
+# does or the lookup cannot be made (then $USBLOOKUP is "no").
+usb_id_driver() {	# vid pid, 4 hex digits each
+	usb_drivers
+	USBLOOKUP=no
+	if [ "$GREP_P" != yes ]; then USBWHY="no grep -P here"; return 1; fi
+	if [ ! -s "$T/usbdrv" ]; then USBWHY="no USB driver found in add-ons/kernel/drivers/bin"; return 1; fi
+	pat="\\x${1#??}\\x${1%??}\\x${2#??}\\x${2%??}"
+	# grep reads lines: an id with a newline byte cannot be found
+	case "$pat" in *'\x0a'*) USBWHY="its id holds a newline byte"; return 1 ;; esac
+	USBLOOKUP=yes
+	while IFS= read -r f; do
+		if LC_ALL=C grep -q -a -P "$pat" "$f" 2>/dev/null; then printf '%s' "${f##*/}"; return 0; fi
+	done < "$T/usbdrv"
+	return 1
+}
+# One interface's class/subclass/protocol (two hex digits each, lower case):
+# sets UK to ok (a driver here serves it), video, missing (a class RenkuOS
+# serves but the driver is not installed), other or neutral (part of a
+# device that another interface defines: CDC data, DFU, diagnostics), and
+# UH to the driver's name.
+usb_class() {	# cc ss pp
+	UH=; UK=other
+	case "$1" in
+		03) UH=usb_hid; have_addon kernel/drivers/bin/usb_hid && UK=ok || UK=missing ;;
+		08) UH=usb_disk; have_addon kernel/drivers/disk/usb_disk && UK=ok || UK=missing ;;
+		01) case "$2" in 03) UH=usb_midi ;; *) UH=usb_audio ;; esac
+			have_addon "kernel/drivers/bin/$UH" && UK=ok || UK=missing ;;
+		02) case "$2" in 02) UH=usb_serial; have_addon kernel/drivers/bin/usb_serial && UK=ok || UK=missing ;; esac ;;
+		07) UH='the "USB Port" print transport'; have_addon "Print/transport/USB Port" && UK=ok || UK=missing ;;
+		0e) UH=usb_webcam.media_addon; have_addon media/usb_webcam.media_addon && UK=video || UK=missing ;;
+		e0) case "$2/$3" in
+				01/01) UH=h2generic; have_addon kernel/drivers/bin/h2generic && UK=ok || UK=missing ;;
+				01/03) UH=usb_rndis; have_addon kernel/drivers/bin/usb_rndis && UK=ok || UK=missing ;;
+			esac ;;
+		ef) case "$2/$3" in
+				04/01) UH=usb_rndis; have_addon kernel/drivers/bin/usb_rndis && UK=ok || UK=missing ;;
+				*) UK=neutral ;;
+			esac ;;
+		0a|fe|dc) UK=neutral ;;
+	esac
+}
+# hex digits after "0x" (listusb prints them in lower case), as many as $2
+# (default 2)
+hexf() {	# text width
+	h=${1#*0x}; h=${h%%[!0-9a-f]*}
+	w=${2:-2}
+	while [ ${#h} -lt "$w" ]; do h=0$h; done
+	printf '%s' "$h"
+}
+if usb_out > "$T/usb"; then
+	# One line per device in $T/usbdev:
+	#   path<TAB>vid<TAB>pid<TAB>device class<TAB>names<TAB>cc/ss/pp ...
+	: > "$T/usbdev"
+	udev=
+	usb_flush() {
+		[ -n "$udev" ] && printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$udev" "$uvid" "$upid" "$ucls" "$unames" "$uifs" >> "$T/usbdev"
+		udev=
+	}
+	ustate=; mfr=; prod=; vname=
+	while IFS= read -r l; do
+		t=${l#"${l%%[! ]*}"}
+		case "$t" in
+			"[Device "*)
+				usb_flush
+				udev=${t#\[Device }; udev=${udev%]}
+				uvid=; upid=; ucls=; unames=; uifs=; ustate=dev; mfr=; prod=; vname= ;;
+			"[Interface "*) ustate=if ;;
+			"[Configuration "*|"[Alternate "*|"[Endpoint "*|"[Descriptor "*) [ "$ustate" = if ] || ustate=skip ;;
+			"Class ."*)
+				case "$ustate" in
+					dev) ucls=$(hexf "$t") ;;
+					if) ic=$(hexf "$t"); ustate=ifsub ;;
+				esac ;;
+			"Subclass ."*) [ "$ustate" = ifsub ] && { is=$(hexf "$t"); ustate=ifproto; } ;;
+			"Protocol ."*) [ "$ustate" = ifproto ] && { uifs="$uifs $ic/$is/$(hexf "$t")"; ustate=skip; } ;;
+			"Vendor ID ."*)
+				uvid=$(hexf "$t" 4)
+				case "$t" in *"("*")"*) vname=${t#*\(}; vname=${vname%)} ;; esac ;;
+			"Product ID ."*) upid=$(hexf "$t" 4) ;;
+			"Manufacturer String ."*) mfr=${t#*\"}; mfr=${mfr%\"} ;;
+			"Product String ."*)
+				prod=${t#*\"}; prod=${prod%\"}
+				[ -n "$mfr" ] || mfr=$vname
+				unames="$mfr${prod:+ $prod}" ;;
+		esac
+	done < "$T/usb"
+	usb_flush
+	nusb=0; nquiet=0
+	while IFS='	' read -r path vid pid cls names ifs; do
+		[ "$cls" = 09 ] && continue	# hubs, the root hubs too
+		case "$path" in */hub) continue ;; esac
+		nusb=$((nusb + 1))
+		[ -n "$ifs" ] || ifs=" $cls/00/00"
+		taken=; video=; need=; other=no
+		for x in $ifs; do
+			a=${x%%/*}; c=${x#*/}; b=${c%%/*}; c=${c#*/}
+			usb_class "$a" "$b" "$c"
+			case "$UK" in
+				ok) taken=$UH ;;
+				video) video=$UH ;;
+				missing) case ", $need, " in *", $UH, "*) ;; *) need="$need${need:+, }$UH" ;; esac ;;
+				other) other=yes ;;
+			esac
+		done
+		[ -n "$taken" ] && continue
+		id="$vid:$pid"; what="USB device $id${names:+ \"$names\"} ($path)"
+		if usb_id_driver "$vid" "$pid" > "$T/drv"; then
+			continue	# a vendor driver names it
+		fi
+		nquiet=$((nquiet + 1))
+		if [ -n "$video" ]; then
+			info "$what: a video device; $video takes it when the media server opens the camera (Cortex, CodyCam)"
+		elif kept "usb:$id"; then
+			info "$what: no driver takes it, known to be unused (usb:$id listed in $KEEP)"
+		elif [ -n "$need" ]; then
+			warn "$what: no driver takes it: $need is not installed"
+			hint "install the package that has $need, or check the syslog for its driver failing to load"
+		elif [ "$USBLOOKUP" = no ]; then
+			info "$what: no class driver takes it, and its vendor:product could not be looked up ($USBWHY)"
+		else
+			warn "$what: no driver takes it (class ${ifs# })"
+			hint "RenkuOS has no driver for it: it stays unused. If that is fine, add the line usb:$id to $KEEP"
+		fi
+	done < "$T/usbdev"
+	if [ $nusb -eq 0 ]; then
+		info "no USB device besides the hubs"
+	elif [ $nquiet -eq 0 ]; then
+		ok "$nusb USB device(s), each taken by a driver"
+	fi
 fi
 
 # 8. Wi-Fi (only on machines with wireless hardware or a wireless interface)
