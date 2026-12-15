@@ -85,7 +85,7 @@ arm64)
 			CXX=\"$G/cross-tools-arm64/bin/aarch64-unknown-haiku-g++ --sysroot=\$W/sysroot\"
 			\$CXX -c main.cpp $CXXFLAGS -o main.o >&2
 			\$CXX -o RAppMarket main.o -Xlinker -soname=_APP_ \
-				-L$P/hpkg_-haiku.hpkg/contents/lib -L\$SYSLIBS -lbe -lpackage -lstdc++ >&2
+				-L$P/hpkg_-haiku.hpkg/contents/lib -L\$SYSLIBS -lbe -lpackage -ltranslation -lstdc++ >&2
 			tar cf - RAppMarket; cd /; rm -rf \$W" \
 		| tar xf - -C "$OUT"
 	;;
@@ -99,7 +99,7 @@ x86_64)
 			\$CXX -c main.cpp $CXXFLAGS -o main.o >&2
 			\$CXX -o RAppMarket main.o -Xlinker -soname=_APP_ \
 				-L$X64_SYSROOT/boot/system/develop/lib -L$X64_SYSROOT/boot/system/lib \
-				-lbe -lpackage -lstdc++ >&2
+				-lbe -lpackage -ltranslation -lstdc++ >&2
 			tar cf - RAppMarket; cd /; rm -rf \$W" \
 		| tar xf - -C "$OUT"
 	;;
@@ -128,7 +128,7 @@ x86)
 			\$CXX -o RAppMarket main.o -Xlinker -soname=_APP_ \
 				-B\$S/develop/lib/x86/ -L\$S/develop/lib/x86 \
 				-L\$W/syslibs/develop/lib/x86 -L\$W/syslibs/lib/x86 \
-				-lbe -lpackage -lstdc++ -lgcc_s >&2
+				-lbe -lpackage -ltranslation -lstdc++ -lgcc_s >&2
 			tar cf - RAppMarket; cd /; rm -rf \$W" \
 		| tar xf - -C "$OUT"
 	;;
@@ -148,7 +148,7 @@ gcc2)
 			INC=\"-I$H/headers/cpp -I$H/headers/glibc -I$H/headers/posix
 				-I$H/headers/build/gcc-2.95.3 -I$H/headers -I$H/headers/os
 				-I$H/headers/config\"
-			for d in app interface kernel locale package storage support; do
+			for d in app interface kernel locale package storage support translation; do
 				INC=\"\$INC -I$H/headers/os/\$d\"
 			done
 			\$CROSS/bin/i586-pc-haiku-g++ -c main.cpp -O2 -Wall -Wno-multichar \
@@ -157,7 +157,7 @@ gcc2)
 				-Xlinker -soname=_APP_ -o RAppMarket \
 				\$O/system/glue/arch/x86/crti.o \$GCCLIB/crtbegin.o \
 				\$O/system/glue/start_dyn.o \$O/system/glue/init_term_dyn.o \
-				main.o \$O/kits/libbe.so \$O/kits/package/libpackage.so \
+				main.o \$O/kits/libbe.so \$O/kits/package/libpackage.so \$O/kits/translation/libtranslation.so \
 				\$O/system/libroot/libroot.so $G/objects/haiku/x86_gcc2/packaging/packages_build/regular/hpkg_-haiku.hpkg/contents/lib/libstdc++.r4.so \
 				\$SYSLIBS/libgcc.a \$GCCLIB/crtend.o \$O/system/glue/arch/x86/crtn.o >&2
 			tar cf - RAppMarket; cd /; rm -rf \$W" \

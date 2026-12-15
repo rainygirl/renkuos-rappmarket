@@ -457,6 +457,125 @@ TestFetch(const std::string& baseURL)
 }
 
 
+static void
+TestHistory()
+{
+	HistoryEntry entry;
+	entry.time = 1765000000;
+	entry.action = "update";
+	entry.name = "rtiler";
+	entry.from = "1.0.0-1";
+	entry.to = "1.1.0-2";
+	entry.result = "ok";
+	std::string line = FormatHistoryLine(entry);
+	Check(line == "1765000000\tupdate\trtiler\t1.0.0-1\t1.1.0-2\tok\n",
+		"history line: written as tab-separated fields");
+
+	HistoryEntry read;
+	Check(ParseHistoryLine(line.substr(0, line.size() - 1), &read)
+			&& read.time == 1765000000 && read.action == "update" && read.name == "rtiler"
+			&& read.from == "1.0.0-1" && read.to == "1.1.0-2" && read.result == "ok",
+		"history line: read back");
+
+	HistoryEntry install;
+	install.time = 5;
+	install.action = "install";
+	install.name = "odd\tname";
+	install.to = "2-1";
+	install.result = "failed";
+	std::string installLine = FormatHistoryLine(install);
+	Check(ParseHistoryLine(installLine.substr(0, installLine.size() - 1), &read)
+			&& read.from.empty() && read.to == "2-1" && read.name == "odd name",
+		"history line: empty from-version kept, tab in a field replaced");
+
+	Check(!ParseHistoryLine("garbage", &read) && !ParseHistoryLine("", &read)
+			&& !ParseHistoryLine("x1\tinstall\tp\t\t1-1\tok", &read)
+			&& !ParseHistoryLine("1\tinstall\t\t\t1-1\tok", &read),
+		"history line: malformed lines refused");
+
+	std::vector<HistoryEntry> entries;
+	ParseHistory("1\tinstall\ta\t\t1-1\tok\njunk\n2\tupdate\ta\t1-1\t2-1\tok\n", &entries);
+	Check(entries.size() == 2 && entries[0].time == 2 && entries[1].time == 1,
+		"history file: newest first, junk skipped");
+
+	Check(CapHistory("a\nb\nc\nd\n", 2) == "c\nd\n" && CapHistory("a\nb\n", 2) == "a\nb\n",
+		"history: capped to the newest lines");
+
+	std::string work = MakeTempDir();
+	std::string path = work + "/history";
+	std::vector<HistoryEntry> batch;
+	for (int i = 0; i < 7; i++) {
+		HistoryEntry e(entry);
+		e.time = 100 + i;
+		batch.push_back(e);
+	}
+	bool ok = AppendHistory(path, batch, 5);
+	std::vector<HistoryEntry> back;
+	std::string text;
+	ReadFile(path, &text);
+	ParseHistory(text, &back);
+	Check(ok && back.size() == 5 && back[0].time == 106 && back[4].time == 102,
+		"AppendHistory: appends, then keeps the newest 5");
+	std::vector<HistoryEntry> one(1, entry);
+	one[0].time = 200;
+	AppendHistory(path, one, 5);
+	back.clear();
+	ReadFile(path, &text);
+	ParseHistory(text, &back);
+	Check(back.size() == 5 && back[0].time == 200 && back[4].time == 103,
+		"AppendHistory: one more, the oldest drops off");
+	Check(!AppendHistory(work + "/no/such/dir/history", one), "AppendHistory: unwritable path");
+	RemoveTree(work);
+}
+
+
+static void
+TestChangelog()
+{
+	std::string text =
+		"\xef\xbb\xbf" "Preamble, ignored\n"
+		"== 1.2.0-1\n"
+		"\n"
+		"- History window\n"
+		"- Changelogs\n"
+		"\n"
+		"== 1.1.0-1\r\n"
+		"- Signed repository\r\n"
+		"== 1.0.0-3\n"
+		"- First\n"
+		"==\n"
+		"== 1.10.0-1\n"
+		"- Future\n";
+	std::vector<ChangelogEntry> entries;
+	ParseChangelog(text, &entries);
+	Check(entries.size() == 4 && entries[0].version == "1.2.0-1"
+			&& entries[0].text == "- History window\n- Changelogs"
+			&& entries[1].version == "1.1.0-1" && entries[1].text == "- Signed repository"
+			&& entries[2].text == "- First\n==",
+		"changelog: blocks, BOM and preamble dropped, CRLF and blank edges trimmed");
+
+	std::vector<ChangelogEntry> newer;
+	ChangelogSince(entries, "1.0.0-3", "1.2.0-1", CompareVersions, &newer);
+	Check(newer.size() == 2 && newer[0].version == "1.2.0-1"
+			&& newer[1].version == "1.1.0-1",
+		"changelog: newer than installed, up to the latest, newest first");
+
+	newer.clear();
+	ChangelogSince(entries, "1.1.0-1", "", CompareVersions, &newer);
+	Check(newer.size() == 2 && newer[0].version == "1.10.0-1"
+			&& newer[1].version == "1.2.0-1",
+		"changelog: no latest given, every newer entry");
+
+	newer.clear();
+	ChangelogSince(entries, "1.10.0-1", "1.10.0-1", CompareVersions, &newer);
+	Check(newer.empty(), "changelog: nothing newer");
+
+	entries.clear();
+	ParseChangelog("", &entries);
+	Check(entries.empty(), "changelog: empty file");
+}
+
+
 int
 main(int argc, char** argv)
 {
@@ -472,6 +591,8 @@ main(int argc, char** argv)
 	TestPlanRun();
 	TestCurlExit();
 	TestAlreadyCurrent();
+	TestHistory();
+	TestChangelog();
 	TestSignature(argv[1]);
 	TestBackupKey();
 	TestFiles(argv[1]);

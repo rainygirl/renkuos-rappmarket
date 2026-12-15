@@ -18,11 +18,16 @@
 //    which requested packages are already installed in a version the
 //    repository does not exceed (FindAlreadyCurrent).
 //
+// Also the app's own small text formats: the history of what it changed
+// (AppendHistory, ParseHistory) and a repository's changelogs
+// (ParseChangelog, ChangelogSince).
+//
 // Plain C++98 and std::string only, no Haiku API: the same code builds with
 // gcc2 and on a development host, where tests/safeops_test.cpp runs it.
 #ifndef RAPPMARKET_SAFEOPS_H
 #define RAPPMARKET_SAFEOPS_H
 
+#include <algorithm>
 #include <cctype>
 #include <cstdio>
 #include <cstdlib>
@@ -695,6 +700,228 @@ FindAlreadyCurrent(const std::vector<std::string>& requested,
 		} else
 			remaining->push_back(name);
 	}
+}
+
+
+// --- history -------------------------------------------------------------------
+//
+// Every install, update, uninstall and revert R AppMarket runs is appended to
+// ~/config/settings/RAppMarket_history, one line per package, oldest first:
+//
+//   <unix time>\t<action>\t<package>\t<from version>\t<to version>\t<result>
+//
+// action: install, update, uninstall, revert; a version is empty when the
+// package was not installed (before an install, after an uninstall); result:
+// ok, failed, refused (stopped before pkgman changed anything). The file is
+// cut back to its newest kHistoryMaxLines lines when it grows past them.
+
+static const size_t kHistoryMaxLines = 1000;
+
+struct HistoryEntry {
+	long long time;
+	std::string action;
+	std::string name;
+	std::string from;
+	std::string to;
+	std::string result;
+
+	HistoryEntry() : time(0) {}
+};
+
+
+// A field as written: no tabs or line breaks inside it.
+inline std::string
+HistoryField(const std::string& text)
+{
+	std::string field(text);
+	for (size_t i = 0; i < field.size(); i++) {
+		if (field[i] == '\t' || field[i] == '\n' || field[i] == '\r')
+			field[i] = ' ';
+	}
+	return field;
+}
+
+
+inline std::string
+FormatHistoryLine(const HistoryEntry& entry)
+{
+	char time[32];
+	snprintf(time, sizeof(time), "%lld", entry.time);
+	return std::string(time) + "\t" + HistoryField(entry.action) + "\t"
+		+ HistoryField(entry.name) + "\t" + HistoryField(entry.from) + "\t"
+		+ HistoryField(entry.to) + "\t" + HistoryField(entry.result) + "\n";
+}
+
+
+// False for a line that is not one (too few fields, no time, no package).
+inline bool
+ParseHistoryLine(const std::string& line, HistoryEntry* entry)
+{
+	std::vector<std::string> fields;
+	size_t start = 0;
+	while (true) {
+		size_t tab = line.find('\t', start);
+		fields.push_back(line.substr(start,
+			tab == std::string::npos ? std::string::npos : tab - start));
+		if (tab == std::string::npos)
+			break;
+		start = tab + 1;
+	}
+	if (fields.size() < 6 || fields[0].empty() || fields[2].empty())
+		return false;
+	for (size_t i = 0; i < fields[0].size(); i++) {
+		if (!isdigit((unsigned char)fields[0][i]))
+			return false;
+	}
+	entry->time = atoll(fields[0].c_str());
+	entry->action = fields[1];
+	entry->name = fields[2];
+	entry->from = fields[3];
+	entry->to = fields[4];
+	entry->result = fields[5];
+	return true;
+}
+
+
+// The file's entries, newest first; lines that are not entries are skipped.
+inline void
+ParseHistory(const std::string& text, std::vector<HistoryEntry>* entries)
+{
+	std::vector<std::string> lines;
+	SplitLines(text, &lines);
+	for (size_t i = lines.size(); i > 0; i--) {
+		HistoryEntry entry;
+		if (ParseHistoryLine(lines[i - 1], &entry))
+			entries->push_back(entry);
+	}
+}
+
+
+// The last `maxLines` lines of `text` (all of it when it has no more).
+inline std::string
+CapHistory(const std::string& text, size_t maxLines)
+{
+	std::vector<std::string> lines;
+	SplitLines(text, &lines);
+	if (lines.size() <= maxLines)
+		return text;
+	std::string kept;
+	for (size_t i = lines.size() - maxLines; i < lines.size(); i++)
+		kept += lines[i] + "\n";
+	return kept;
+}
+
+
+// Appends `entries` to the history file at `path` and, when it then holds
+// more than `maxLines` lines, rewrites it with the newest `maxLines`.
+inline bool
+AppendHistory(const std::string& path, const std::vector<HistoryEntry>& entries,
+	size_t maxLines = kHistoryMaxLines)
+{
+	if (entries.empty())
+		return true;
+	FILE* file = fopen(path.c_str(), "ab");
+	if (file == NULL)
+		return false;
+	bool ok = true;
+	for (size_t i = 0; i < entries.size(); i++) {
+		std::string line = FormatHistoryLine(entries[i]);
+		if (fwrite(line.data(), 1, line.size(), file) != line.size())
+			ok = false;
+	}
+	if (fclose(file) != 0)
+		ok = false;
+
+	std::string text;
+	if (!ReadFile(path, &text))
+		return false;
+	std::string capped = CapHistory(text, maxLines);
+	if (capped.size() == text.size())
+		return ok;
+	std::string temporary = path + ".new";
+	if (!WriteFile(temporary, capped) || rename(temporary.c_str(), path.c_str()) != 0) {
+		remove(temporary.c_str());
+		return false;
+	}
+	return ok;
+}
+
+
+// --- changelogs ----------------------------------------------------------------
+//
+// <repository>/changelogs/<package>.txt (or <package>.<lang>.txt), plain
+// UTF-8: blocks that start with a line "== <version>-<revision>", the text
+// about that version below it. Anything before the first such line is
+// ignored.
+
+struct ChangelogEntry {
+	std::string version;
+	std::string text;
+};
+
+
+inline void
+ParseChangelog(const std::string& input, std::vector<ChangelogEntry>* entries)
+{
+	std::string text(input);
+	if (text.size() >= 3 && (unsigned char)text[0] == 0xef
+			&& (unsigned char)text[1] == 0xbb && (unsigned char)text[2] == 0xbf)
+		text.erase(0, 3);
+	std::vector<std::string> lines;
+	SplitLines(text, &lines);
+	ChangelogEntry* current = NULL;
+	for (size_t i = 0; i < lines.size(); i++) {
+		const std::string& line = lines[i];
+		if (line.size() > 3 && line.substr(0, 3) == "== ") {
+			std::string version = Trim(line.substr(3));
+			if (!version.empty()) {
+				ChangelogEntry entry;
+				entry.version = version;
+				entries->push_back(entry);
+				current = &entries->back();
+				continue;
+			}
+		}
+		if (current == NULL)
+			continue;
+		if (current->text.empty() && Trim(line).empty())
+			continue;
+		current->text += line + "\n";
+	}
+	for (size_t i = 0; i < entries->size(); i++) {
+		std::string& body = (*entries)[i].text;
+		while (!body.empty() && isspace((unsigned char)body[body.size() - 1]))
+			body.erase(body.size() - 1);
+	}
+}
+
+
+struct NewerFirst {
+	NewerFirst(VersionCompareFunction compare) : fCompare(compare) {}
+	bool operator()(const ChangelogEntry& a, const ChangelogEntry& b) const
+	{
+		return fCompare(a.version, b.version) > 0;
+	}
+	VersionCompareFunction fCompare;
+};
+
+
+// The entries for versions newer than `installed` and, when `latest` is
+// given, not newer than it: what an update to `latest` brings. Newest first.
+inline void
+ChangelogSince(const std::vector<ChangelogEntry>& entries, const std::string& installed,
+	const std::string& latest, VersionCompareFunction compare,
+	std::vector<ChangelogEntry>* newer)
+{
+	for (size_t i = 0; i < entries.size(); i++) {
+		const ChangelogEntry& entry = entries[i];
+		if (compare(entry.version, installed) <= 0)
+			continue;
+		if (!latest.empty() && compare(entry.version, latest) > 0)
+			continue;
+		newer->push_back(entry);
+	}
+	std::stable_sort(newer->begin(), newer->end(), NewerFirst(compare));
 }
 
 } // namespace safeops

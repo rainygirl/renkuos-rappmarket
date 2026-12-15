@@ -8,7 +8,7 @@ R AppMarket vous permet de parcourir et d'installer toutes les applications de c
 
 ## Mises à jour
 
-Les paquets installés dont un dépôt propose une version plus récente sont marqués **mise à jour**, avec les deux versions sous le nom. **Afficher : Mises à jour** ne liste qu'eux ; le bouton **Mettre à jour** d'une ligne met à jour ce paquet, **Tout mettre à jour** les met tous à jour en un seul `pkgman update`. Les dépôts sont vérifiés (`pkgman refresh`) au lancement de R AppMarket, et de nouveau avec **Dépôts > Rechercher des mises à jour**.
+Les paquets installés dont un dépôt propose une version plus récente sont marqués **mise à jour**, avec les deux versions sous le nom. **Afficher : Mises à jour** ne liste qu'eux ; le bouton **Mettre à jour** d'une ligne met à jour ce paquet, **Tout mettre à jour** les met tous à jour en un seul `pkgman update`. Les dépôts sont vérifiés (`pkgman refresh`) au lancement de R AppMarket, et de nouveau avec **Dépôts > Rechercher des mises à jour**. Si le dépôt publie le journal des modifications du paquet (voir [Format du dépôt](#format-du-dépôt)), la description indique les nouveautés depuis la version installée.
 
 ## Sécurité
 
@@ -23,6 +23,7 @@ Les paquets installés dont un dépôt propose une version plus récente sont ma
   Pour vérifier une machine à la main, téléchargez [verify-repo.sh](https://pkgman.rainygirl.com/verify-repo.sh) et lancez `sh verify-repo.sh` ; il affiche la même empreinte.
 - **Changements sûrs.** Chaque changement est d'abord demandé à pkgman sans être effectué. Si pkgman supprimait aussi des paquets que vous n'avez pas demandé de supprimer, en rétrogradait d'autres ou touchait au paquet système (`haiku`, `haiku_loader`, `haiku_x86`), R AppMarket s'arrête et liste ces changements.
 - **Revenir en arrière.** Haiku conserve les paquets que chaque changement a remplacés (dans `/boot/system/packages/administrative/state_*`). S'il a conservé une version plus ancienne d'un paquet installé, sélectionnez le paquet et cliquez sur **Revenir à &lt;version&gt;**.
+- **Historique.** **Fichier > Historique** liste, du plus récent au plus ancien, chaque installation, mise à jour, désinstallation et retour en arrière effectués par R AppMarket (conservés dans `~/config/settings/RAppMarket_history`, les 1000 derniers). Pour une entrée, **Revenir à avant ce changement** réinstalle la version qu'avait le paquet avant ce changement, si le système en a conservé le fichier ; sinon le bouton est grisé.
 - **Bilan de santé.** Le paquet installe aussi `renku-doctor`, une vérification des paquets installés à la recherche de ce qui a déjà empêché des machines de démarrer (un paquet activé manquant, des dépendances non satisfaites, des transactions restées en plan, de vieux pilotes laissés dans `non-packaged`). Il s'exécute discrètement une minute après chaque ouverture de session et n'affiche une notification qu'en cas de problème ; le dernier rapport est dans `~/config/settings/renku-doctor/last.txt`, et `echo off > ~/config/settings/renku-doctor/boot_check` le désactive. `renku-doctor --fix` propose de déplacer (jamais de supprimer) les vieux fichiers non-packaged et les transactions restées en plan dans `~/renku-doctor-backup/`, avec un `restore.sh` qui les remet en place ; les chemins listés dans `~/config/settings/renku-doctor/keep` ne sont pas touchés.
 
 ## Sélections
@@ -84,6 +85,25 @@ sh /tmp/install.sh
 ```
 
 `sh install.sh --help` liste les options (`--with-webpositive`, `--with-system` pour arm64, `--repo-only`, `--bundle`, `--list-bundles`).
+
+## Format du dépôt
+
+R AppMarket construit la liste à partir du `packages.txt` de chaque dépôt (un nom de paquet par ligne) et lit le reste dans les fichiers que télécharge pkgman (`repo`, `repo.info`, `packages/`). À côté, un dépôt peut proposer, pour chaque paquet, deux fichiers facultatifs ; s'ils manquent, rien n'est affiché :
+
+- `changelogs/<paquet>.txt` : texte UTF-8 en blocs, chacun commençant par une ligne `== <version>-<révision>` suivie de ce qui a changé dans cette version. Quand un paquet installé a une mise à jour, les blocs plus récents que la version installée (jusqu'à celle du dépôt) apparaissent sous sa description. Une traduction peut se trouver à côté sous le nom `changelogs/<paquet>.<langue>.txt` (`ko`, `ja`, `it`, `fr` ou `es`) ; elle est alors utilisée dans cette langue.
+
+  ```
+  == 1.2.0-1
+  - Fenêtre d'historique
+  - Nouveautés des mises à jour
+
+  == 1.1.0-1
+  - Dépôt signé
+  ```
+
+- `screenshots/<paquet>.png` : affiché, réduit, dans le panneau à gauche de la description ; un clic l'ouvre en taille réelle.
+
+Ce panneau affiche aussi l'icône du paquet, sa page d'accueil (la première URL de ses informations ; un clic l'ouvre dans le navigateur) et ses tailles installée et à télécharger.
 
 ## Licence
 

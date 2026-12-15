@@ -10,9 +10,10 @@ SRCS = main.cpp
 RDEFS = RAppMarket.rdef
 RSRCS =
 
-# be: interface kit; package: reading the local repo caches. The app shells
-# out to pkgman/curl for everything else.
-LIBS = be package stdc++
+# be: interface kit; package: reading the local repo caches; translation:
+# reading screenshots (PNG). The app shells out to pkgman/curl for
+# everything else.
+LIBS = be package translation stdc++
 LIBPATHS =
 SYSTEM_INCLUDE_PATHS =
 LOCAL_INCLUDE_PATHS =

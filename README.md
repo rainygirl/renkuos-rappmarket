@@ -8,7 +8,7 @@ R AppMarket lets you browse and install every app in each repository it knows ab
 
 ## Updates
 
-Installed packages that have a newer version in a repository are marked **update**, with both versions under the name. **Show: Updates** lists only those; a row's **Update** button updates that package, **Update all** updates every one of them in one `pkgman update`. The list is checked against the repositories (`pkgman refresh`) when R AppMarket starts, and again with **Repos > Check for Updates**.
+Installed packages that have a newer version in a repository are marked **update**, with both versions under the name. **Show: Updates** lists only those; a row's **Update** button updates that package, **Update all** updates every one of them in one `pkgman update`. The list is checked against the repositories (`pkgman refresh`) when R AppMarket starts, and again with **Repos > Check for Updates**. When the repository publishes a changelog for the package (see [Repository format](#repository-format)), the description lists what is new since the installed version.
 
 ## Safety
 
@@ -23,6 +23,7 @@ Installed packages that have a newer version in a repository are marked **update
   To check a machine by hand, download [verify-repo.sh](https://pkgman.rainygirl.com/verify-repo.sh) and run `sh verify-repo.sh`; it prints the same fingerprint.
 - **Safe changes.** Every change is first asked of pkgman without carrying it out. If pkgman would also remove packages you did not ask to remove, downgrade others, or touch the system package (`haiku`, `haiku_loader`, `haiku_x86`), R AppMarket stops and lists those changes.
 - **Revert.** Haiku keeps the packages each change replaced (in `/boot/system/packages/administrative/state_*`). When it kept an older version of an installed package, select the package and click **Revert to &lt;version&gt;**.
+- **History.** **File > History** lists every install, update, uninstall and revert R AppMarket ran, newest first (kept in `~/config/settings/RAppMarket_history`, the latest 1000). For an entry, **Revert to before this** installs again the version the package had before that change, when the system kept its file; otherwise the button is greyed out.
 - **Health check.** The package also installs `renku-doctor`, a check of the installed packages for what has stopped machines booting (a missing activated package, unmet requirements, leftover transactions, old drivers left in `non-packaged`). It runs quietly a minute after each login and shows a notification only when something is wrong; the last report is in `~/config/settings/renku-doctor/last.txt`, and `echo off > ~/config/settings/renku-doctor/boot_check` turns it off. `renku-doctor --fix` offers to move (never delete) old non-packaged files and leftover transactions into `~/renku-doctor-backup/`, with a `restore.sh` that puts them back; paths listed in `~/config/settings/renku-doctor/keep` are left alone.
 
 ## Bundles
@@ -84,6 +85,25 @@ sh /tmp/install.sh
 ```
 
 `sh install.sh --help` lists the options (`--with-webpositive`, `--with-system` for arm64, `--repo-only`, `--bundle`, `--list-bundles`).
+
+## Repository format
+
+R AppMarket lists every repository's `packages.txt` (one package name per line) and reads the rest from what pkgman downloads (`repo`, `repo.info`, `packages/`). Next to them a repository can offer, for each package, two optional files; a missing one just means there is nothing to show:
+
+- `changelogs/<package>.txt`: plain UTF-8 text in blocks, each starting with a line `== <version>-<revision>` followed by what changed in that version. When an installed package has an update, the blocks newer than the installed version (up to the repository's) appear under its description. A translation can sit next to it as `changelogs/<package>.<lang>.txt` (`ko`, `ja`, `it`, `fr` or `es`), used instead in that language.
+
+  ```
+  == 1.2.0-1
+  - History window
+  - What's new, for updates
+
+  == 1.1.0-1
+  - Signed repository
+  ```
+
+- `screenshots/<package>.png`: shown, scaled down, in the panel left of the description; a click opens it in full.
+
+That panel also shows the package's icon, its homepage (the first URL in its package info; a click opens it in the browser), and its installed and download sizes.
 
 ## License
 

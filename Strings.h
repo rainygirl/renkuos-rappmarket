@@ -105,6 +105,22 @@ enum StringKey {
 	kNothingChanged,
 	kGuardCrashed,         // "pkgman crashed before...:\n\n%s" -- its output
 	kSigVerifiedBackup,    // status line: verified with the backup key
+	kMenuHistory,          // "History" menu item
+	kHistoryWindowTitle,
+	kHistoryRevertButton,  // "Revert to before this"
+	kHistoryEmpty,
+	kHistoryResultOK,
+	kHistoryResultFailed,
+	kHistoryResultRefused,
+	kHistoryNotInstalled,  // in place of a version
+	kHistoryNoKeptFile,    // "...did not keep %s %s..." -- name, version
+	kHistoryAlreadyThere,  // "%s is already at version %s." -- name, version
+	kHistoryNotBefore,     // "%s was not installed before this change..." -- name
+	kHistoryCanRevert,     // "...kept %s %s..." -- name, version
+	kHistoryBusy,
+	kChangelogTitle,       // "What's new:" above an update's changelog
+	kInstalledSize,        // "Installed: %s" -- a size
+	kDownloadSize,         // "Download: %s" -- a size
 	kStringCount
 };
 
@@ -204,6 +220,22 @@ static const char* kTable[kStringCount][6] = {
 	/* kNothingChanged      */ {"Nothing was changed.", "아무것도 변경하지 않았습니다.", "何も変更していません。", "Non è stato modificato nulla.", "Rien n'a été modifié.", "No se ha cambiado nada."},
 	/* kGuardCrashed        */ {"pkgman crashed before it could work out the changes, so nothing was changed:\n\n%s", "pkgman이 변경 내용을 계산하기 전에 비정상 종료되어 아무것도 변경하지 않았습니다:\n\n%s", "pkgman が変更内容を決める前に異常終了したため、何も変更していません:\n\n%s", "pkgman si è interrotto in modo anomalo prima di calcolare le modifiche, quindi non è stato modificato nulla:\n\n%s", "pkgman s'est arrêté brutalement avant de déterminer les changements, rien n'a donc été modifié :\n\n%s", "pkgman terminó de forma anómala antes de determinar los cambios, así que no se ha cambiado nada:\n\n%s"},
 	/* kSigVerifiedBackup   */ {"Repository signature verified (backup key)", "저장소 서명 확인됨(백업 키)", "リポジトリの署名を確認済み (予備の鍵)", "Firma del repository verificata (chiave di riserva)", "Signature du dépôt vérifiée (clé de secours)", "Firma del repositorio verificada (clave de reserva)"},
+	/* kMenuHistory         */ {"History", "기록", "履歴", "Cronologia", "Historique", "Historial"},
+	/* kHistoryWindowTitle  */ {"R AppMarket history", "R AppMarket 기록", "R AppMarket の履歴", "Cronologia di R AppMarket", "Historique de R AppMarket", "Historial de R AppMarket"},
+	/* kHistoryRevertButton */ {"Revert to before this", "이 변경 이전으로 되돌리기", "この変更の前に戻す", "Ripristina a prima di questa modifica", "Revenir à avant ce changement", "Volver a antes de este cambio"},
+	/* kHistoryEmpty        */ {"No changes recorded yet.", "아직 기록된 변경이 없습니다.", "記録された変更はまだありません。", "Nessuna modifica registrata finora.", "Aucun changement enregistré pour l'instant.", "Todavía no hay cambios registrados."},
+	/* kHistoryResultOK     */ {"done", "완료", "完了", "fatto", "fait", "hecho"},
+	/* kHistoryResultFailed */ {"failed", "실패", "失敗", "non riuscito", "échec", "falló"},
+	/* kHistoryResultRefused */ {"not changed", "변경 안 함", "変更なし", "non modificato", "non modifié", "sin cambios"},
+	/* kHistoryNotInstalled */ {"not installed", "설치 안 됨", "未インストール", "non installato", "non installé", "no instalado"},
+	/* kHistoryNoKeptFile   */ {"The system did not keep %s %s, so this change cannot be reverted here.", "시스템이 %s %s을(를) 보관하지 않아 여기서 이 변경을 되돌릴 수 없습니다.", "システムが %s %s を保管していないため、ここではこの変更を元に戻せません。", "Il sistema non ha conservato %s %s, quindi qui non è possibile annullare questa modifica.", "Le système n'a pas conservé %s %s : ce changement ne peut donc pas être annulé ici.", "El sistema no conservó %s %s, así que aquí no se puede deshacer este cambio."},
+	/* kHistoryAlreadyThere */ {"%s is already at version %s.", "%s은(는) 이미 버전 %s입니다.", "%s はすでにバージョン %s です。", "%s è già alla versione %s.", "%s est déjà en version %s.", "%s ya está en la versión %s."},
+	/* kHistoryNotBefore    */ {"%s was not installed before this change; use Uninstall to remove it.", "%s은(는) 이 변경 전에 설치되어 있지 않았습니다. 제거하려면 [제거]를 사용하세요.", "%s はこの変更の前はインストールされていませんでした。削除するには「アンインストール」を使ってください。", "%s non era installato prima di questa modifica; per rimuoverlo usa Disinstalla.", "%s n'était pas installé avant ce changement ; utilisez Désinstaller pour le retirer.", "%s no estaba instalado antes de este cambio; use Desinstalar para quitarlo."},
+	/* kHistoryCanRevert    */ {"The system kept %s %s: \"Revert to before this\" installs it again in place of the current one.", "시스템이 %s %s을(를) 보관하고 있습니다. [이 변경 이전으로 되돌리기]를 누르면 현재 패키지 대신 다시 설치합니다.", "システムが %s %s を保管しています。「この変更の前に戻す」で現在のものの代わりに再びインストールします。", "Il sistema ha conservato %s %s: \"Ripristina a prima di questa modifica\" lo reinstalla al posto di quello attuale.", "Le système a conservé %s %s : « Revenir à avant ce changement » le réinstalle à la place de l'actuel.", "El sistema conservó %s %s: \"Volver a antes de este cambio\" lo instala de nuevo en lugar del actual."},
+	/* kHistoryBusy         */ {"Another change is running. Try again when it has finished.", "다른 변경이 진행 중입니다. 끝난 뒤에 다시 시도하세요.", "別の変更を実行中です。終わってからもう一度試してください。", "È in corso un'altra modifica. Riprova quando è terminata.", "Un autre changement est en cours. Réessayez quand il sera terminé.", "Hay otro cambio en curso. Vuelva a intentarlo cuando termine."},
+	/* kChangelogTitle      */ {"What's new:", "새로운 점:", "新機能:", "Novità:", "Nouveautés :", "Novedades:"},
+	/* kInstalledSize       */ {"Installed: %s", "설치 크기: %s", "インストールサイズ: %s", "Installato: %s", "Installé : %s", "Instalado: %s"},
+	/* kDownloadSize        */ {"Download: %s", "다운로드: %s", "ダウンロード: %s", "Download: %s", "Téléchargement : %s", "Descarga: %s"},
 };
 
 static const char* kLanguageCodes[6] = {"en", "ko", "ja", "it", "fr", "es"};

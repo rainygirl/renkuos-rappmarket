@@ -13,6 +13,7 @@
 #include <Bitmap.h>
 #include <Button.h>
 #include <Directory.h>
+#include <GroupView.h>
 #include <Entry.h>
 #include <File.h>
 #include <Invoker.h>
@@ -35,6 +36,7 @@
 #include <StringView.h>
 #include <TextControl.h>
 #include <TextView.h>
+#include <TranslationUtils.h>
 #include <View.h>
 #include <Window.h>
 
@@ -48,6 +50,7 @@
 
 #include <dlfcn.h>
 #include <signal.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 
 using BPackageKit::BPackageInfo;
@@ -63,8 +66,10 @@ using BPackageKit::BRepositoryCache;
 #include <cstdlib>
 #include <stdlib.h>
 #include <cstring>
+#include <ctime>
 #include <map>
 #include <new>
+#include <set>
 #include <vector>
 
 #include "SafeOps.h"
@@ -233,6 +238,14 @@ static const uint32 kMsgBundle = 'RBnd';
 static const uint32 kMsgBundleConfirm = 'RBnC';
 static const uint32 kMsgRevert = 'RRvt';
 static const uint32 kMsgRevertConfirm = 'RRvC';
+static const uint32 kMsgShowHistory = 'RHis';
+static const uint32 kMsgHistoryChanged = 'RHCh';
+static const uint32 kMsgHistoryLoad = 'RHLd';
+static const uint32 kMsgHistorySelect = 'RHSl';
+static const uint32 kMsgHistoryRevert = 'RHRv';
+static const uint32 kMsgHistoryRevertConfirm = 'RHRC';
+static const uint32 kMsgChangelogDone = 'RClD';
+static const uint32 kMsgScreenshotDone = 'RScD';
 
 // What a pkgman job does (InstallJob::kind, PackageItem's busy state).
 // kJobRevert installs an older package file the system kept (see
@@ -278,6 +291,18 @@ RunCaptured(const char* command)
 	pclose(pipe);
 	return result;
 }
+
+// For the shell, in single quotes.
+static BString
+ShellQuote(const BString& text)
+{
+	BString quoted(text);
+	quoted.ReplaceAll("'", "'\\''");
+	quoted.Prepend("'");
+	quoted.Append("'");
+	return quoted;
+}
+
 
 // Why a `curl -f` of `url` failed, in words (a kCause* string), from its
 // exit status as safeops::Run reports it. For an HTTP error the server is
@@ -434,6 +459,7 @@ public:
 		fShortDesc(shortDesc),
 		fFullDesc(fullDesc),
 		fRevertHome(false),
+		fDownloadSize(-1),
 		fInstalled(installed),
 		fIcon(NULL),
 		fBusy(false),
@@ -467,6 +493,13 @@ public:
 		fLatestVersion = latest;
 	}
 	bool HasUpdate() const { return fInstalled && fLatestVersion.Length() > 0; }
+
+	// The first URL of the package's info (its homepage), and the size of its
+	// file in the repository (-1 while unknown; see IconThreadFunc).
+	const BString& Homepage() const { return fHomepage; }
+	void SetHomepage(const BString& url) { fHomepage = url; }
+	off_t DownloadSize() const { return fDownloadSize; }
+	void SetDownloadSize(off_t size) { fDownloadSize = size; }
 
 	// An older version the system kept (see FindOlderPackages): its file,
 	// its version, the version installed now, and whether the package is
@@ -814,6 +847,8 @@ private:
 	BString fRevertVersion;
 	BString fRevertFrom;
 	bool fRevertHome;
+	BString fHomepage;
+	off_t fDownloadSize;
 	bool fInstalled;
 	BBitmap* fIcon;
 	bool fBusy;
@@ -1058,6 +1093,7 @@ FetchPackageInfo(const BString& name, BString* shortDesc, BString* fullDesc)
 struct PackageTexts {
 	BString summary;
 	BString description;
+	BString homepage;
 };
 typedef std::map<BString, PackageTexts> PackageTextMap;
 
@@ -1088,6 +1124,8 @@ CollectPackageTexts(void* context, const BPackageInfo& info)
 		PackageTexts& entry = (*texts)[info.Name()];
 		entry.summary = info.Summary();
 		entry.description = info.Description();
+		if (!info.URLList().IsEmpty())
+			entry.homepage = info.URLList().StringAt(0);
 	}
 	return true;
 }
@@ -1581,6 +1619,68 @@ FindOlderPackages(directory_which packagesDirectory, const VersionMap& installed
 }
 
 
+// Every package file the system kept in a state_* folder, by
+// "<name>\t<version>": what the History window can revert to.
+struct KeptPackage {
+	BString path;
+	bool home;
+};
+typedef std::map<BString, KeptPackage> KeptPackageMap;
+
+static BString
+KeptPackageKey(const BString& name, const BString& version)
+{
+	BString key(name);
+	key << "\t" << version;
+	return key;
+}
+
+
+static void
+FindKeptPackageFiles(KeptPackageMap* kept)
+{
+	directory_which locations[] = {
+		B_SYSTEM_PACKAGES_DIRECTORY, B_USER_PACKAGES_DIRECTORY
+	};
+	for (int32 l = 0; l < 2; l++) {
+		BPath adminPath;
+		if (find_directory(locations[l], &adminPath) != B_OK
+				|| adminPath.Append("administrative") != B_OK)
+			continue;
+		BDirectory admin(adminPath.Path());
+		if (admin.InitCheck() != B_OK)
+			continue;
+		BEntry stateEntry;
+		while (admin.GetNextEntry(&stateEntry) == B_OK) {
+			char stateName[B_FILE_NAME_LENGTH];
+			if (stateEntry.GetName(stateName) != B_OK
+					|| strncmp(stateName, "state_", 6) != 0 || !stateEntry.IsDirectory())
+				continue;
+			BDirectory state(&stateEntry);
+			BEntry fileEntry;
+			while (state.GetNextEntry(&fileEntry) == B_OK) {
+				BPath filePath;
+				if (fileEntry.GetPath(&filePath) != B_OK || !fileEntry.IsFile())
+					continue;
+				BString path(filePath.Path());
+				if (path.Length() < 5 || path.FindLast(".hpkg") != path.Length() - 5)
+					continue;
+				PackageFileInfo info = ReadPackageFileInfo(path);
+				if (!info.valid)
+					continue;
+				BString key = KeptPackageKey(info.name, info.version.ToString());
+				if (kept->find(key) != kept->end())
+					continue;
+				KeptPackage package;
+				package.path = path;
+				package.home = l == 1;
+				(*kept)[key] = package;
+			}
+		}
+	}
+}
+
+
 struct StatusJob {
 	BMessenger target;
 	bool refresh;
@@ -1788,6 +1888,75 @@ FindMainBinaryPath(const BString& listOutput)
 	return best;
 }
 
+// The file of the installed package `name`: in /boot/system/packages, else
+// in ~/config/packages (*home then true). False when it is not installed.
+// Package names never contain '-', so "<name>-" starts only its own files.
+static bool
+FindInstalledPackageFile(const BString& name, BString* path, bool* home)
+{
+	directory_which locations[] = {
+		B_SYSTEM_PACKAGES_DIRECTORY, B_USER_PACKAGES_DIRECTORY
+	};
+	BString prefix(name);
+	prefix << "-";
+	for (int32 l = 0; l < 2; l++) {
+		BPath dirPath;
+		if (find_directory(locations[l], &dirPath) != B_OK)
+			continue;
+		BDirectory dir(dirPath.Path());
+		if (dir.InitCheck() != B_OK)
+			continue;
+		BEntry entry;
+		char entryName[B_FILE_NAME_LENGTH];
+		while (dir.GetNextEntry(&entry) == B_OK) {
+			if (entry.GetName(entryName) != B_OK || entry.IsDirectory())
+				continue;
+			BString leaf(entryName);
+			if (leaf.FindFirst(prefix) != 0 || leaf.FindLast(".hpkg") != leaf.Length() - 5)
+				continue;
+			*path = dirPath.Path();
+			*path << "/" << leaf;
+			if (home != NULL)
+				*home = l == 1;
+			return true;
+		}
+	}
+	return false;
+}
+
+
+// The icon of an installed package's main apps/ binary, read off disk (no
+// download): the same entry IconThreadFunc looks for in a repository's file.
+static BBitmap*
+InstalledPackageIcon(const BString& name)
+{
+	BString hpkgPath;
+	bool home = false;
+	if (!FindInstalledPackageFile(name, &hpkgPath, &home))
+		return NULL;
+	BString listCmd("package list -p ");
+	listCmd << ShellQuote(hpkgPath) << " 2>/dev/null";
+	BString binaryPath = FindMainBinaryPath(RunCaptured(listCmd.String()));
+	if (binaryPath.Length() == 0)
+		return NULL;
+	BPath base;
+	if (find_directory(home ? B_USER_CONFIG_DIRECTORY : B_SYSTEM_DIRECTORY, &base) != B_OK)
+		return NULL;
+	BString installed(base.Path());
+	installed << "/" << binaryPath;
+	BNode node(installed.String());
+	if (node.InitCheck() != B_OK)
+		return NULL;
+	BNodeInfo nodeInfo(&node);
+	BBitmap* bitmap = new BBitmap(BRect(0, 0, kIconPreviewSize - 1, kIconPreviewSize - 1),
+		B_RGBA32);
+	if (nodeInfo.GetIcon(bitmap, (icon_size)(int32)kIconPreviewSize) == B_OK)
+		return bitmap;
+	delete bitmap;
+	return NULL;
+}
+
+
 struct IconJob {
 	BMessenger target;
 	BString name;
@@ -1805,7 +1974,9 @@ static int32
 IconThreadFunc(void* data)
 {
 	IconJob* job = (IconJob*)data;
-	BBitmap* icon = NULL;
+	// An installed package's icon is on disk already.
+	BBitmap* icon = InstalledPackageIcon(job->name);
+	off_t size = 0;
 
 	BString hpkgName = ResolveHpkgFilename(job->repoUrl, job->name);
 	if (hpkgName.Length() > 0) {
@@ -1815,12 +1986,11 @@ IconThreadFunc(void* data)
 		BString sizeCmd("curl -fsSI '");
 		sizeCmd << hpkgUrl << "' 2>/dev/null | grep -i '^content-length:'";
 		BString sizeOutput = RunCaptured(sizeCmd.String());
-		off_t size = 0;
 		int32 colon = sizeOutput.FindFirst(':');
 		if (colon >= 0)
 			size = atoll(sizeOutput.String() + colon + 1);
 
-		if (size > 0 && size <= kMaxIconFetchSize) {
+		if (icon == NULL && size > 0 && size <= kMaxIconFetchSize) {
 			BString tmpDir = RunCaptured("mktemp -d");
 			tmpDir.Trim();
 			if (tmpDir.Length() > 0) {
@@ -1867,6 +2037,8 @@ IconThreadFunc(void* data)
 	done.AddString("name", job->name);
 	done.AddString("repourl", job->repoUrl);
 	done.AddInt32("generation", job->generation);
+	if (size > 0)
+		done.AddInt64("size", size);
 	if (icon != NULL)
 		done.AddPointer("icon", icon);
 	job->target.SendMessage(&done);
@@ -1874,6 +2046,175 @@ IconThreadFunc(void* data)
 	delete job;
 	return 0;
 }
+
+// --- changelogs and screenshots ---------------------------------------------
+//
+// Optional files next to a repository's packages (see README, "Repository
+// format"): <repo>/changelogs/<package>.txt (or <package>.<lang>.txt) and
+// <repo>/screenshots/<package>.png. A missing file just means there is
+// nothing to show. RAPPMARKET_EXTRAS_URL, when set, is used in place of the
+// repository URL for both (for testing them before they are published; curl
+// also takes file:// URLs).
+
+static BString
+ExtrasBase(const BString& repoUrl)
+{
+	const char* override = getenv("RAPPMARKET_EXTRAS_URL");
+	BString base(override != NULL && override[0] != '\0' ? override : repoUrl.String());
+	while (base.Length() > 0 && base[base.Length() - 1] == '/')
+		base.Remove(base.Length() - 1, 1);
+	return base;
+}
+
+
+struct ExtraJob {
+	BMessenger target;
+	BString name;
+	BString repoUrl;
+	BString key;
+	BString path;      // screenshots: where the file is cached
+};
+
+
+// Fetches the package's changelog (the UI language's when there is one) and
+// sends kMsgChangelogDone with its text, empty when there is none.
+static int32
+ChangelogThreadFunc(void* data)
+{
+	ExtraJob* job = (ExtraJob*)data;
+	BString base = ExtrasBase(job->repoUrl);
+	base << "/changelogs/" << job->name;
+	BStringList urls;
+	const char* language = kLanguageCodes[LanguageIndex()];
+	if (strcmp(language, "en") != 0) {
+		BString localized(base);
+		localized << "." << language << ".txt";
+		urls.Add(localized);
+	}
+	urls.Add(BString(base) << ".txt");
+
+	std::string text;
+	for (int32 i = 0; i < urls.CountStrings() && text.empty(); i++) {
+		int status;
+		std::string cmd("curl -fsS -m 30 --max-filesize 1048576 ");
+		cmd += safeops::Quote(urls.StringAt(i).String());
+		cmd += " < /dev/null 2>/dev/null";
+		std::string output = safeops::Run(cmd, &status);
+		if (status == 0)
+			text = output;
+	}
+
+	BMessage done(kMsgChangelogDone);
+	done.AddString("key", job->key);
+	done.AddString("text", text.c_str());
+	job->target.SendMessage(&done);
+	delete job;
+	return 0;
+}
+
+
+static const char* kScreenshotCacheDir = "/tmp/RAppMarket-screenshots";
+
+static BString
+ScreenshotCachePath(const BString& repoUrl, const BString& name)
+{
+	BString file(ExtrasBase(repoUrl));
+	file << "_" << name;
+	for (int32 i = 0; i < file.Length(); i++) {
+		char c = file[i];
+		if (!isalnum((unsigned char)c) && c != '.' && c != '-' && c != '_')
+			file.SetByteAt(i, '_');
+	}
+	BString path(kScreenshotCacheDir);
+	path << "/" << file << ".png";
+	return path;
+}
+
+
+// Downloads <repo>/screenshots/<package>.png into job->path (only when it
+// changed, when there is a copy from an earlier session) and sends
+// kMsgScreenshotDone with the picture, or none.
+static int32
+ScreenshotThreadFunc(void* data)
+{
+	ExtraJob* job = (ExtraJob*)data;
+	BString url = ExtrasBase(job->repoUrl);
+	url << "/screenshots/" << job->name << ".png";
+	BString partial(job->path);
+	partial << ".part";
+
+	mkdir(kScreenshotCacheDir, 0755);
+	BEntry cached(job->path.String());
+	std::string cmd("curl -fsS -m 60 --max-filesize 8388608 -o ");
+	cmd += safeops::Quote(partial.String());
+	if (cached.Exists()) {
+		cmd += " -z ";
+		cmd += safeops::Quote(job->path.String());
+	}
+	cmd += " ";
+	cmd += safeops::Quote(url.String());
+	cmd += " < /dev/null 2>/dev/null";
+	int status;
+	safeops::Run(cmd, &status);
+	off_t size = 0;
+	BEntry part(partial.String());
+	if (status == 0 && part.Exists() && part.GetSize(&size) == B_OK && size > 0)
+		rename(partial.String(), job->path.String());
+	else {
+		remove(partial.String());
+		// Gone from the repository: the old copy goes too.
+		if (safeops::ClassifyCurlExit(status) == safeops::kFetchHTTP)
+			remove(job->path.String());
+	}
+
+	BMessage done(kMsgScreenshotDone);
+	done.AddString("key", job->key);
+	done.AddString("path", job->path);
+	BBitmap* bitmap = NULL;
+	if (BEntry(job->path.String()).Exists())
+		bitmap = BTranslationUtils::GetBitmapFile(job->path.String());
+	if (bitmap != NULL && bitmap->IsValid())
+		done.AddPointer("bitmap", bitmap);
+	else
+		delete bitmap;
+	job->target.SendMessage(&done);
+	delete job;
+	return 0;
+}
+
+
+// Opens a web page (http/https only) or a file in its preferred application.
+static void
+OpenWithDefaultApp(const BString& target)
+{
+	if (target.Length() == 0)
+		return;
+	BString cmd("open ");
+	cmd << ShellQuote(target) << " < /dev/null > /dev/null 2>&1 &";
+	system(cmd.String());
+}
+
+
+static bool
+IsWebURL(const BString& url)
+{
+	return url.IFindFirst("http://") == 0 || url.IFindFirst("https://") == 0;
+}
+
+
+static BString
+FormatSize(off_t bytes)
+{
+	char text[32];
+	if (bytes < 1024)
+		snprintf(text, sizeof(text), "%d bytes", (int)bytes);
+	else if (bytes < 1024 * 1024)
+		snprintf(text, sizeof(text), "%.1f KiB", bytes / 1024.0);
+	else
+		snprintf(text, sizeof(text), "%.1f MiB", bytes / (1024.0 * 1024.0));
+	return BString(text);
+}
+
 
 // pkgman's own download/checksum progress ("foo.hpkg [ KiB]") redraws one
 // line with '\r' and is empty of any real number once it's not writing to
@@ -2092,17 +2433,6 @@ SendLog(const BMessenger& target, const BString& text)
 	BMessage log(kMsgInstallLog);
 	log.AddString("text", text);
 	target.SendMessage(&log);
-}
-
-
-static BString
-ShellQuote(const BString& text)
-{
-	BString quoted(text);
-	quoted.ReplaceAll("'", "'\\''");
-	quoted.Prepend("'");
-	quoted.Append("'");
-	return quoted;
 }
 
 
@@ -2402,10 +2732,114 @@ UpdateFromFiles(const InstallJob* job, int* exitStatus, BString* refusal)
 }
 
 
+// --- history ----------------------------------------------------------------
+//
+// What each job changed, one line per package (see safeops::AppendHistory):
+// the versions before and after it, read from the package kit.
+
+static BString
+HistoryPath()
+{
+	BPath path;
+	if (find_directory(B_USER_SETTINGS_DIRECTORY, &path) != B_OK)
+		return BString();
+	path.Append("RAppMarket_history");
+	return BString(path.Path());
+}
+
+
+static const char*
+HistoryAction(JobKind kind)
+{
+	switch (kind) {
+		case kJobUninstall:
+			return "uninstall";
+		case kJobUpdate:
+			return "update";
+		case kJobRevert:
+			return "revert";
+		default:
+			return "install";
+	}
+}
+
+
+static BString
+InstalledVersionOf(const BString& name, const VersionMap& first, const VersionMap& second)
+{
+	VersionMap::const_iterator found = first.find(name);
+	if (found != first.end())
+		return found->second.ToString();
+	found = second.find(name);
+	return found != second.end() ? found->second.ToString() : BString();
+}
+
+
+// Appends one line per package of `job`: its version before (from
+// beforeSystem/beforeHome) and now, and whether that package ended where
+// the job meant it to.
+static void
+RecordHistory(const InstallJob* job, const VersionMap& beforeSystem,
+	const VersionMap& beforeHome, bool refused)
+{
+	BString path = HistoryPath();
+	if (path.Length() == 0)
+		return;
+	VersionMap afterSystem, afterHome;
+	CollectInstalledVersions(&afterSystem);
+	CollectInstalledVersions(&afterHome, true);
+	const VersionMap& before1 = job->home ? beforeHome : beforeSystem;
+	const VersionMap& before2 = job->home ? beforeSystem : beforeHome;
+	const VersionMap& after1 = job->home ? afterHome : afterSystem;
+	const VersionMap& after2 = job->home ? afterSystem : afterHome;
+
+	std::vector<safeops::HistoryEntry> entries;
+	for (int32 i = 0; i < job->names.CountStrings(); i++) {
+		const BString& name = job->names.StringAt(i);
+		BString wanted = i < job->versions.CountStrings()
+			? job->versions.StringAt(i) : BString();
+		safeops::HistoryEntry entry;
+		entry.time = (long long)time(NULL);
+		entry.action = HistoryAction(job->kind);
+		entry.name = name.String();
+		entry.from = InstalledVersionOf(name, before1, before2).String();
+		entry.to = InstalledVersionOf(name, after1, after2).String();
+		bool reached;
+		switch (job->kind) {
+			case kJobUninstall:
+				reached = entry.to.empty();
+				break;
+			case kJobUpdate:
+				reached = !entry.to.empty() && (wanted.Length() == 0
+					|| ComparePackageVersions(entry.to, wanted.String()) >= 0);
+				break;
+			case kJobRevert:
+				reached = entry.to == wanted.String();
+				break;
+			default:
+				reached = !entry.to.empty();
+				break;
+		}
+		// Refused, but this package was already where it was meant to be
+		// (another package of the job stopped it): it did not change.
+		if (reached && entry.from == entry.to && refused)
+			reached = false;
+		entry.result = reached ? "ok" : (refused ? "refused" : "failed");
+		entries.push_back(entry);
+	}
+	safeops::AppendHistory(path.String(), entries);
+}
+
+
 static int32
 InstallThreadFunc(void* data)
 {
 	InstallJob* job = (InstallJob*)data;
+
+	// For the history: what is installed before the job.
+	VersionMap beforeSystem, beforeHome;
+	CollectInstalledVersions(&beforeSystem);
+	CollectInstalledVersions(&beforeHome, true);
 
 	bool addedSystemRepo = false;
 	if (job->kind != kJobUninstall && job->names.HasString("rust_bin")
@@ -2568,10 +3002,15 @@ InstallThreadFunc(void* data)
 				success = false;
 		}
 	}
+	BMessage done(kMsgOpDone);
+	if (!nothingLeft && job->names.CountStrings() > 0) {
+		RecordHistory(job, beforeSystem, beforeHome, refusal.Length() > 0);
+		done.AddBool("history", true);
+	}
+
 	if (success && job->kind == kJobInstall && job->names.CountStrings() == 1)
 		OfferDesktopIcon(job->names.StringAt(0));
 
-	BMessage done(kMsgOpDone);
 	for (int32 i = 0; i < job->names.CountStrings(); i++)
 		done.AddString("name", job->names.StringAt(i));
 	for (int32 i = 0; i < alreadyCurrent.CountStrings(); i++)
@@ -2957,15 +3396,17 @@ RefreshThreadFunc(void* data)
 	LoadRepoPackageTexts(&texts);
 	BString pkgName;
 	for (int32 i = 0; done.FindString("package", i, &pkgName) == B_OK; i++) {
-		BString shortDesc, fullDesc;
+		BString shortDesc, fullDesc, homepage;
 		PackageTextMap::const_iterator found = texts.find(pkgName);
 		if (found != texts.end()) {
 			SetPackageTexts(pkgName, found->second.summary,
 				found->second.description, &shortDesc, &fullDesc);
+			homepage = found->second.homepage;
 		} else
 			FetchPackageInfo(pkgName, &shortDesc, &fullDesc);
 		done.AddString("shortdesc", shortDesc);
 		done.AddString("fulldesc", fullDesc);
+		done.AddString("homepage", homepage);
 	}
 
 	LoadBundles(mainList, &done);
@@ -3043,6 +3484,442 @@ private:
 	BTextControl* fUrlControl;
 };
 
+// --- the detail panel ---------------------------------------------------------
+//
+// Left of the description: the selected package's icon, its homepage (a
+// link), installed and download sizes, and a screenshot when the repository
+// has one. Its size is fixed, so it never makes the window grow (the VAIO
+// P's screen is 1600x768).
+
+#define kDetailPanelWidth Px(250.0f)
+
+// The icon, drawn at kIconPreviewSize; keeps a copy of the bitmap it shows.
+class IconView : public BView {
+public:
+	IconView(const char* name)
+		:
+		BView(name, B_WILL_DRAW),
+		fIcon(NULL)
+	{
+		SetViewUIColor(B_PANEL_BACKGROUND_COLOR);
+		BSize size(kIconPreviewSize - 1, kIconPreviewSize - 1);
+		SetExplicitMinSize(size);
+		SetExplicitMaxSize(size);
+		SetExplicitPreferredSize(size);
+		SetExplicitAlignment(BAlignment(B_ALIGN_LEFT, B_ALIGN_TOP));
+	}
+
+	~IconView()
+	{
+		delete fIcon;
+	}
+
+	void SetIcon(const BBitmap* icon)
+	{
+		delete fIcon;
+		fIcon = icon != NULL ? new BBitmap(icon) : NULL;
+		Invalidate();
+	}
+
+	void Draw(BRect updateRect)
+	{
+		if (fIcon == NULL)
+			return;
+		SetDrawingMode(B_OP_ALPHA);
+		DrawBitmap(fIcon, fIcon->Bounds(), Bounds());
+		SetDrawingMode(B_OP_COPY);
+	}
+
+private:
+	BBitmap* fIcon;
+};
+
+
+// A web address that opens in the default browser when clicked. Its text
+// is the whole URL (hey reads it); it draws as much as fits.
+class LinkView : public BStringView {
+public:
+	LinkView(const char* name)
+		:
+		BStringView(name, "")
+	{
+		SetExplicitMinSize(BSize(Px(40), B_SIZE_UNSET));
+		SetExplicitMaxSize(BSize(B_SIZE_UNLIMITED, B_SIZE_UNSET));
+	}
+
+	void SetURL(const BString& url)
+	{
+		SetText(url.String());
+		SetToolTip(url.Length() > 0 ? url.String() : NULL);
+		Invalidate();
+	}
+
+	void Draw(BRect updateRect)
+	{
+		BString text(Text());
+		if (text.Length() == 0)
+			return;
+		BFont font;
+		GetFont(&font);
+		font_height fh;
+		font.GetHeight(&fh);
+		font.TruncateString(&text, B_TRUNCATE_MIDDLE, Bounds().Width());
+		rgb_color link = MakeColor(33, 110, 200);
+		SetHighColor(link);
+		float baseline = ceilf(fh.ascent);
+		DrawString(text.String(), BPoint(0, baseline));
+		StrokeLine(BPoint(0, baseline + 1),
+			BPoint(font.StringWidth(text.String()), baseline + 1));
+	}
+
+	void MouseDown(BPoint where)
+	{
+		BString url(Text());
+		if (IsWebURL(url))
+			OpenWithDefaultApp(url);
+	}
+};
+
+
+// A screenshot, scaled down to fit (never up), top-left; a click opens the
+// file in its viewer. The bitmap belongs to the window's cache.
+class ScreenshotView : public BView {
+public:
+	ScreenshotView(const char* name)
+		:
+		BView(name, B_WILL_DRAW | B_FULL_UPDATE_ON_RESIZE),
+		fBitmap(NULL)
+	{
+		SetViewUIColor(B_PANEL_BACKGROUND_COLOR);
+		SetExplicitMinSize(BSize(0, 0));
+		SetExplicitMaxSize(BSize(B_SIZE_UNLIMITED, B_SIZE_UNLIMITED));
+	}
+
+	void SetScreenshot(const BBitmap* bitmap, const BString& path)
+	{
+		if (bitmap == fBitmap && path == fPath)
+			return;
+		fBitmap = bitmap;
+		fPath = path;
+		SetToolTip(bitmap != NULL ? path.String() : NULL);
+		Invalidate();
+	}
+
+	void Draw(BRect updateRect)
+	{
+		if (fBitmap == NULL)
+			return;
+		BRect source = fBitmap->Bounds();
+		BRect bounds = Bounds();
+		float scale = std::min(1.0f, std::min((bounds.Width() + 1) / (source.Width() + 1),
+			(bounds.Height() + 1) / (source.Height() + 1)));
+		float width = floorf((source.Width() + 1) * scale);
+		float height = floorf((source.Height() + 1) * scale);
+		if (width < 2 || height < 2)
+			return;
+		BRect target(0, 0, width - 1, height - 1);
+		DrawBitmap(fBitmap, source, target, B_FILTER_BITMAP_BILINEAR);
+		SetHighColor(tint_color(ui_color(B_PANEL_BACKGROUND_COLOR), B_DARKEN_2_TINT));
+		StrokeRect(target);
+	}
+
+	void MouseDown(BPoint where)
+	{
+		if (fBitmap != NULL)
+			OpenWithDefaultApp(fPath);
+	}
+
+private:
+	const BBitmap* fBitmap;
+	BString fPath;
+};
+
+
+// --- the History window ------------------------------------------------------
+
+static BString
+HistoryTimeText(long long when)
+{
+	time_t seconds = (time_t)when;
+	struct tm local;
+	char text[64];
+	if (localtime_r(&seconds, &local) == NULL
+			|| strftime(text, sizeof(text), "%Y-%m-%d %H:%M", &local) == 0)
+		return BString();
+	return BString(text);
+}
+
+
+static const char*
+HistoryActionText(const std::string& action)
+{
+	if (action == "install")
+		return T(kInstall);
+	if (action == "uninstall")
+		return T(kUninstall);
+	if (action == "update")
+		return T(kUpdate);
+	if (action == "revert")
+		return T(kRevertButton);
+	return action.c_str();
+}
+
+
+static const char*
+HistoryResultText(const std::string& result)
+{
+	if (result == "ok")
+		return T(kHistoryResultOK);
+	if (result == "refused")
+		return T(kHistoryResultRefused);
+	return T(kHistoryResultFailed);
+}
+
+
+static BString
+HistoryVersionsText(const safeops::HistoryEntry& entry)
+{
+	BString text(entry.from.empty() ? "\xe2\x80\x94" : entry.from.c_str());
+	text << " \xe2\x86\x92 " << (entry.to.empty() ? "\xe2\x80\x94" : entry.to.c_str());
+	return text;
+}
+
+
+// One entry: time, action, package, versions, result in columns.
+class HistoryItem : public BListItem {
+public:
+	HistoryItem(const safeops::HistoryEntry& entry)
+		:
+		fEntry(entry)
+	{
+	}
+
+	void Update(BView* owner, const BFont* font)
+	{
+		BListItem::Update(owner, font);
+		font_height fh;
+		font->GetHeight(&fh);
+		SetHeight(ceilf(fh.ascent + fh.descent + fh.leading) + Px(6));
+	}
+
+	void DrawItem(BView* owner, BRect frame, bool complete)
+	{
+		rgb_color background = IsSelected()
+			? ui_color(B_LIST_SELECTED_BACKGROUND_COLOR)
+			: ui_color(B_LIST_BACKGROUND_COLOR);
+		rgb_color text = IsSelected()
+			? ui_color(B_LIST_SELECTED_ITEM_TEXT_COLOR)
+			: ui_color(B_LIST_ITEM_TEXT_COLOR);
+		owner->SetLowColor(background);
+		owner->SetHighColor(background);
+		owner->FillRect(frame);
+
+		font_height fh;
+		owner->GetFontHeight(&fh);
+		float baseline = frame.top + Px(3) + ceilf(fh.ascent);
+		const float columns[] = { Px(6), Px(140), Px(240), Px(400), Px(600) };
+		BString cells[5];
+		cells[0] = HistoryTimeText(fEntry.time);
+		cells[1] = HistoryActionText(fEntry.action);
+		cells[2] = fEntry.name.c_str();
+		cells[3] = HistoryVersionsText(fEntry);
+		cells[4] = HistoryResultText(fEntry.result);
+		for (int32 i = 0; i < 5; i++) {
+			float right = i < 4 ? columns[i + 1] - Px(8) : frame.right - Px(4);
+			BString cell(cells[i]);
+			owner->TruncateString(&cell, B_TRUNCATE_END, right - columns[i]);
+			owner->SetHighColor(i == 4 && fEntry.result == "failed" && !IsSelected()
+				? MakeColor(198, 40, 40) : text);
+			owner->DrawString(cell.String(), BPoint(frame.left + columns[i], baseline));
+		}
+	}
+
+	const safeops::HistoryEntry& Entry() const { return fEntry; }
+
+private:
+	safeops::HistoryEntry fEntry;
+};
+
+
+// Lists ~/config/settings/RAppMarket_history, newest first. For a selected
+// entry, "Revert to before this" asks the main window to install again the
+// version the package had before it -- the Revert job, with a package file
+// the system kept in a state_* folder -- and is greyed out when there is no
+// such file.
+class HistoryWindow : public BWindow {
+public:
+	HistoryWindow(BRect frame, BMessenger target)
+		:
+		BWindow(frame, T(kHistoryWindowTitle), B_TITLED_WINDOW,
+			B_ASYNCHRONOUS_CONTROLS),
+		fTarget(target),
+		fCanRevert(false),
+		fRevertHome(false)
+	{
+		fList = new BListView("history", B_SINGLE_SELECTION_LIST);
+		fList->SetSelectionMessage(new BMessage(kMsgHistorySelect));
+		BScrollView* listScroll = new BScrollView("history-scroll", fList, 0, false,
+			true);
+
+		fDetail = new BTextView("history-detail");
+		fDetail->MakeEditable(false);
+		fDetail->SetWordWrap(true);
+		fDetail->SetInsets(4, 4, 4, 4);
+		fDetail->SetViewUIColor(B_PANEL_BACKGROUND_COLOR);
+		BScrollView* detailScroll = new BScrollView("history-detail-scroll", fDetail, 0,
+			false, false, B_FANCY_BORDER);
+		detailScroll->SetExplicitMinSize(BSize(B_SIZE_UNSET, Px(60)));
+		detailScroll->SetExplicitMaxSize(BSize(B_SIZE_UNLIMITED, Px(60)));
+
+		fRevertButton = new BButton("history-revert", T(kHistoryRevertButton),
+			new BMessage(kMsgHistoryRevert));
+		fRevertButton->SetEnabled(false);
+
+		BLayoutBuilder::Group<>(this, B_VERTICAL, 10)
+			.SetInsets(10)
+			.Add(listScroll, 1)
+			.Add(detailScroll)
+			.AddGroup(B_HORIZONTAL, 10)
+				.AddGlue()
+				.Add(fRevertButton)
+			.End();
+
+		PostMessage(kMsgHistoryLoad);
+	}
+
+	~HistoryWindow()
+	{
+		_Clear();
+	}
+
+	void MessageReceived(BMessage* message)
+	{
+		switch (message->what) {
+			case kMsgHistoryLoad:
+			case kMsgHistoryChanged:
+			{
+				_Load();
+				bool activate = false;
+				if (message->FindBool("activate", &activate) == B_OK && activate)
+					Activate();
+				break;
+			}
+
+			case kMsgHistorySelect:
+				_ShowSelected();
+				break;
+
+			case kMsgHistoryRevert:
+			{
+				if (!fCanRevert)
+					break;
+				BMessage request(kMsgHistoryRevert);
+				request.AddString("name", fRevertName);
+				request.AddString("version", fRevertVersion);
+				request.AddString("from", fRevertFrom);
+				request.AddString("path", fRevertPath);
+				request.AddBool("home", fRevertHome);
+				fTarget.SendMessage(&request);
+				break;
+			}
+
+			default:
+				BWindow::MessageReceived(message);
+		}
+	}
+
+private:
+	void _Clear()
+	{
+		for (int32 i = fList->CountItems() - 1; i >= 0; i--)
+			delete fList->RemoveItem(i);
+	}
+
+	void _Load()
+	{
+		int32 selected = fList->CurrentSelection();
+		int32 oldCount = fList->CountItems();
+		_Clear();
+		fSystem.clear();
+		fHome.clear();
+		fKept.clear();
+		CollectInstalledVersions(&fSystem);
+		CollectInstalledVersions(&fHome, true);
+		FindKeptPackageFiles(&fKept);
+
+		std::string text;
+		std::vector<safeops::HistoryEntry> entries;
+		BString path = HistoryPath();
+		if (path.Length() > 0 && safeops::ReadFile(path.String(), &text))
+			safeops::ParseHistory(text, &entries);
+		for (size_t i = 0; i < entries.size(); i++)
+			fList->AddItem(new HistoryItem(entries[i]));
+		// New entries go on top: the selection moves down with its entry.
+		if (selected >= 0)
+			selected += fList->CountItems() - oldCount;
+		if (selected >= 0 && selected < fList->CountItems())
+			fList->Select(selected);
+		_ShowSelected();
+	}
+
+	void _ShowSelected()
+	{
+		fCanRevert = false;
+		HistoryItem* item = (HistoryItem*)fList->ItemAt(fList->CurrentSelection());
+		if (item == NULL) {
+			fDetail->SetText(fList->CountItems() == 0 ? T(kHistoryEmpty) : "");
+			fRevertButton->SetEnabled(false);
+			return;
+		}
+		const safeops::HistoryEntry& entry = item->Entry();
+		BString name(entry.name.c_str());
+		BString before(entry.from.c_str());
+		BString current = InstalledVersionOf(name, fSystem, fHome);
+
+		BString text(HistoryTimeText(entry.time));
+		text << "  " << HistoryActionText(entry.action) << "  " << name << "  "
+			<< HistoryVersionsText(entry) << "  (" << HistoryResultText(entry.result)
+			<< ")\n";
+		if (before.Length() == 0)
+			text << TF(kHistoryNotBefore, name.String());
+		else if (current == before)
+			text << TF2(kHistoryAlreadyThere, name.String(), before.String());
+		else {
+			KeptPackageMap::const_iterator kept = fKept.find(KeptPackageKey(name, before));
+			if (kept == fKept.end())
+				text << TF2(kHistoryNoKeptFile, name.String(), before.String());
+			else {
+				text << TF2(kHistoryCanRevert, name.String(), before.String());
+				fCanRevert = true;
+				fRevertName = name;
+				fRevertVersion = before;
+				fRevertFrom = current;
+				fRevertPath = kept->second.path;
+				fRevertHome = kept->second.home;
+			}
+		}
+		fDetail->SetText(text.String());
+		fRevertButton->SetEnabled(fCanRevert);
+	}
+
+	BMessenger fTarget;
+	BListView* fList;
+	BTextView* fDetail;
+	BButton* fRevertButton;
+	VersionMap fSystem;
+	VersionMap fHome;
+	KeptPackageMap fKept;
+
+	// What the button reverts (the selected entry), when fCanRevert.
+	bool fCanRevert;
+	BString fRevertName;
+	BString fRevertVersion;
+	BString fRevertFrom;
+	BString fRevertPath;
+	bool fRevertHome;
+};
+
+
 // A bundle as the window keeps it: resolved for this architecture, its
 // texts in the UI language.
 struct Bundle {
@@ -3050,6 +3927,14 @@ struct Bundle {
 	BString about;
 	BStringList packages;
 	BStringList repos;
+};
+
+// A Revert job's package file, when it is not the selected row's (the
+// History window's "Revert to before this").
+struct RevertTarget {
+	BString path;
+	BString version;
+	bool home;
 };
 
 class AppMarketWindow : public BWindow {
@@ -3064,6 +3949,7 @@ public:
 		fOperationInProgress(false),
 		fUpdateCount(0),
 		fDescribedItem(NULL),
+		fPanelShowsLog(false),
 		fActiveIconFetches(0),
 		fIconGeneration(0)
 	{
@@ -3107,6 +3993,11 @@ public:
 		fMenuBar = new BMenuBar("menubar");
 
 		BMenu* fileMenu = new BMenu(T(kMenuFile));
+		BMenuItem* historyItem = new BMenuItem(T(kMenuHistory),
+			new BMessage(kMsgShowHistory));
+		historyItem->SetTarget(this);
+		fileMenu->AddItem(historyItem);
+		fileMenu->AddSeparatorItem();
 		BMenuItem* quitItem = new BMenuItem(T(kMenuQuit),
 			new BMessage(B_QUIT_REQUESTED), 'Q');
 		fileMenu->AddItem(quitItem);
@@ -3151,6 +4042,32 @@ public:
 		descScroll->SetExplicitMinSize(BSize(B_SIZE_UNSET, Px(160)));
 		descScroll->SetExplicitMaxSize(BSize(B_SIZE_UNLIMITED, Px(220)));
 
+		// The detail panel left of it: no taller than it, a fixed width, and
+		// views that never ask for more than they are given.
+		fIconView = new IconView("detail-icon");
+		fHomepageView = new LinkView("detail-homepage");
+		fInstalledSizeView = new BStringView("detail-installed", "");
+		fInstalledSizeView->SetExplicitMinSize(BSize(Px(40), B_SIZE_UNSET));
+		fInstalledSizeView->SetExplicitMaxSize(BSize(B_SIZE_UNLIMITED, B_SIZE_UNSET));
+		fDownloadSizeView = new BStringView("detail-download", "");
+		fDownloadSizeView->SetExplicitMinSize(BSize(Px(40), B_SIZE_UNSET));
+		fDownloadSizeView->SetExplicitMaxSize(BSize(B_SIZE_UNLIMITED, B_SIZE_UNSET));
+		fScreenshotView = new ScreenshotView("detail-screenshot");
+		BGroupView* detailPanel = new BGroupView("detail", B_VERTICAL, Px(6));
+		BLayoutBuilder::Group<>(detailPanel)
+			.AddGroup(B_HORIZONTAL, Px(8))
+				.Add(fIconView)
+				.AddGroup(B_VERTICAL, 0, 1)
+					.Add(fHomepageView)
+					.Add(fInstalledSizeView)
+					.Add(fDownloadSizeView)
+					.AddGlue()
+				.End()
+			.End()
+			.Add(fScreenshotView, 1);
+		detailPanel->SetExplicitMinSize(BSize(kDetailPanelWidth, Px(100)));
+		detailPanel->SetExplicitMaxSize(BSize(kDetailPanelWidth, Px(220)));
+
 		fStatus = new BStringView("status", T(kLoading));
 		fStatus->SetExplicitMinSize(BSize(Px(200), B_SIZE_UNSET));
 
@@ -3186,7 +4103,10 @@ public:
 					.Add(fSearchField)
 				.End()
 				.Add(scroll, 3)
-				.Add(descScroll, 1)
+				.AddGroup(B_HORIZONTAL, 10, 1)
+					.Add(detailPanel)
+					.Add(descScroll, 1)
+				.End()
 				.AddGroup(B_HORIZONTAL, 10)
 					.Add(fStatus)
 					.AddGlue()
@@ -3197,6 +4117,13 @@ public:
 			.End();
 
 		_Refresh();
+	}
+
+	~AppMarketWindow()
+	{
+		std::map<BString, BBitmap*>::iterator it = fScreenshots.begin();
+		for (; it != fScreenshots.end(); ++it)
+			delete it->second;
 	}
 
 	// The main window is the application: closing it quits, instead of
@@ -3229,26 +4156,109 @@ public:
 				if (item == fDescribedItem)
 					break;
 				fDescribedItem = item;
-				if (item != NULL) {
-					BString text(item->FullDescription().Length() > 0
-						? item->FullDescription().String() : T(kNoDescription));
-					if (item->Installed() && item->InstalledVersion().Length() > 0) {
-						text << "\n\n"
-							<< TF(kInstalledVersion, item->InstalledVersion().String());
-						if (item->HasUpdate()) {
-							text << "\n"
-								<< TF(kAvailableVersion, item->LatestVersion().String());
-						}
-					}
-					if (item->RevertPath().Length() > 0) {
-						text << "\n"
-							<< TF(kPreviousVersion, item->RevertVersion().String());
-					}
-					fDescriptionView->SetText(text.String());
-				} else {
-					fDescriptionView->SetText("");
-				}
+				_DescribeItem(item);
 				_UpdateRevertButton();
+				break;
+			}
+
+			case kMsgShowHistory:
+			{
+				if (fHistoryWindow.IsValid()) {
+					BMessage activate(kMsgHistoryChanged);
+					activate.AddBool("activate", true);
+					fHistoryWindow.SendMessage(&activate);
+					break;
+				}
+				BRect frame = Frame();
+				frame.OffsetBy(Px(40), Px(40));
+				frame.right = frame.left + Px(720);
+				frame.bottom = frame.top + Px(440);
+				HistoryWindow* window = new HistoryWindow(frame, BMessenger(this));
+				fHistoryWindow = BMessenger(window);
+				window->Show();
+				break;
+			}
+
+			case kMsgHistoryRevert:
+			{
+				// From the History window; asks first (kMsgHistoryRevertConfirm).
+				BString name, version, from, path;
+				bool home = false;
+				message->FindString("name", &name);
+				message->FindString("version", &version);
+				message->FindString("from", &from);
+				message->FindString("path", &path);
+				message->FindBool("home", &home);
+				if (name.Length() == 0 || path.Length() == 0)
+					break;
+				if (fOperationInProgress) {
+					BAlert* busy = new BAlert(T(kWindowTitle), T(kHistoryBusy),
+						T(kOKButton));
+					busy->Go(NULL);
+					break;
+				}
+				BString question = TF3(kRevertQuestion, name.String(),
+					from.Length() > 0 ? from.String() : T(kHistoryNotInstalled),
+					version.String());
+				BAlert* alert = new BAlert(T(kWindowTitle), question.String(),
+					T(kCancelButton), T(kRevertButton), NULL, B_WIDTH_AS_USUAL,
+					B_WARNING_ALERT);
+				alert->SetShortcut(0, B_ESCAPE);
+				BMessage* reply = new BMessage(*message);
+				reply->what = kMsgHistoryRevertConfirm;
+				alert->Go(new BInvoker(reply, this));
+				break;
+			}
+
+			case kMsgHistoryRevertConfirm:
+			{
+				int32 which = -1;
+				BString name;
+				RevertTarget target;
+				target.home = false;
+				message->FindInt32("which", &which);
+				message->FindString("name", &name);
+				message->FindString("version", &target.version);
+				message->FindString("path", &target.path);
+				message->FindBool("home", &target.home);
+				if (which != 1 || fOperationInProgress || name.Length() == 0)
+					break;
+				BStringList names;
+				names.Add(name);
+				_StartJob(kJobRevert, names, name, NULL, &target);
+				break;
+			}
+
+			case kMsgChangelogDone:
+			{
+				BString key, text;
+				message->FindString("key", &key);
+				message->FindString("text", &text);
+				fChangelogs[key] = text;
+				fChangelogPending.erase(key);
+				if (fDescribedItem != NULL && !fPanelShowsLog
+						&& _ExtrasKey(fDescribedItem) == key && text.Length() > 0)
+					_DescribeItem(fDescribedItem);
+				break;
+			}
+
+			case kMsgScreenshotDone:
+			{
+				BString key, path;
+				BBitmap* bitmap = NULL;
+				message->FindString("key", &key);
+				message->FindString("path", &path);
+				message->FindPointer("bitmap", (void**)&bitmap);
+				fScreenshotPending.erase(key);
+				std::map<BString, BBitmap*>::iterator old = fScreenshots.find(key);
+				if (old != fScreenshots.end()) {
+					fScreenshotView->SetScreenshot(NULL, BString());
+					delete old->second;
+				}
+				fScreenshots[key] = bitmap;
+				fScreenshotPaths[key] = path;
+				if (fDescribedItem != NULL && _ExtrasKey(fDescribedItem) == key)
+					_UpdateDetailPanel(fDescribedItem);
 				break;
 			}
 
@@ -3360,8 +4370,14 @@ public:
 				break;
 
 			case kMsgOpDone:
+			{
 				_HandleOpDone(message);
+				bool history = false;
+				if (message->FindBool("history", &history) == B_OK && history
+						&& fHistoryWindow.IsValid())
+					fHistoryWindow.SendMessage(kMsgHistoryChanged);
 				break;
+			}
 
 			case kMsgInstallLog:
 			{
@@ -3539,16 +4555,21 @@ private:
 		// might still be pointing at one of them first.
 		fDescriptionView->SetText("");
 		fDescribedItem = NULL;
+		_UpdateDetailPanel(NULL);
 		fAllPackages.MakeEmpty();
 
-		BString name, repo, repoUrl, shortDesc, fullDesc;
+		BString name, repo, repoUrl, shortDesc, fullDesc, homepage;
 		for (int32 i = 0; message->FindString("package", i, &name) == B_OK; i++) {
 			message->FindString("repo", i, &repo);
 			message->FindString("repourl", i, &repoUrl);
 			message->FindString("shortdesc", i, &shortDesc);
 			message->FindString("fulldesc", i, &fullDesc);
-			fAllPackages.AddItem(new PackageItem(name, repo, repoUrl,
-				IsPackageInstalled(name), shortDesc, fullDesc));
+			homepage = "";
+			message->FindString("homepage", i, &homepage);
+			PackageItem* item = new PackageItem(name, repo, repoUrl,
+				IsPackageInstalled(name), shortDesc, fullDesc);
+			item->SetHomepage(homepage);
+			fAllPackages.AddItem(item);
 		}
 
 		fBundles.clear();
@@ -3938,6 +4959,147 @@ private:
 		return cmp != 0 ? cmp : a->PackageName().ICompare(b->PackageName());
 	}
 
+	// Changelogs and screenshots are kept by repository and package.
+	static BString _ExtrasKey(const PackageItem* item)
+	{
+		BString key(item->RepoUrl());
+		key << "\n" << item->PackageName();
+		return key;
+	}
+
+	// The description panel for `item`: its text, versions and, for an
+	// update, what the changelog says is new since the installed version
+	// (fetched once per session; see ChangelogThreadFunc).
+	void _DescribeItem(PackageItem* item)
+	{
+		fPanelShowsLog = false;
+		_UpdateDetailPanel(item);
+		if (item == NULL) {
+			fDescriptionView->SetText("");
+			return;
+		}
+		BString text(item->FullDescription().Length() > 0
+			? item->FullDescription().String() : T(kNoDescription));
+		if (item->Installed() && item->InstalledVersion().Length() > 0) {
+			text << "\n\n"
+				<< TF(kInstalledVersion, item->InstalledVersion().String());
+			if (item->HasUpdate()) {
+				text << "\n"
+					<< TF(kAvailableVersion, item->LatestVersion().String());
+			}
+		}
+		if (item->RevertPath().Length() > 0) {
+			text << "\n"
+				<< TF(kPreviousVersion, item->RevertVersion().String());
+		}
+		if (item->HasUpdate())
+			text << _ChangelogText(item);
+		fDescriptionView->SetText(text.String());
+	}
+
+	// "\n\nWhat's new:\n\n<version>\n<text>..." for an update, when its
+	// changelog has entries newer than the installed version; empty
+	// otherwise (and while it is being fetched).
+	BString _ChangelogText(PackageItem* item)
+	{
+		BString key = _ExtrasKey(item);
+		std::map<BString, BString>::const_iterator found = fChangelogs.find(key);
+		if (found == fChangelogs.end()) {
+			if (fChangelogPending.find(key) == fChangelogPending.end()) {
+				ExtraJob* job = new ExtraJob;
+				job->target = BMessenger(this);
+				job->name = item->PackageName();
+				job->repoUrl = item->RepoUrl();
+				job->key = key;
+				thread_id t = spawn_thread(ChangelogThreadFunc, "appmarket-changelog",
+					B_LOW_PRIORITY, job);
+				if (t >= 0) {
+					fChangelogPending.insert(key);
+					resume_thread(t);
+				} else
+					delete job;
+			}
+			return BString();
+		}
+		std::vector<safeops::ChangelogEntry> entries, newer;
+		safeops::ParseChangelog(found->second.String(), &entries);
+		safeops::ChangelogSince(entries, item->InstalledVersion().String(),
+			item->LatestVersion().String(), ComparePackageVersions, &newer);
+		if (newer.empty())
+			return BString();
+		BString text("\n\n");
+		text << T(kChangelogTitle);
+		for (size_t i = 0; i < newer.size(); i++) {
+			text << "\n\n" << newer[i].version.c_str();
+			if (!newer[i].text.empty())
+				text << "\n" << newer[i].text.c_str();
+		}
+		return text;
+	}
+
+	// The detail panel: icon, homepage, sizes, screenshot (fetched lazily,
+	// once per session; see ScreenshotThreadFunc).
+	void _UpdateDetailPanel(PackageItem* item)
+	{
+		if (item == NULL) {
+			fIconView->SetIcon(NULL);
+			fHomepageView->SetURL(BString());
+			fInstalledSizeView->SetText("");
+			fDownloadSizeView->SetText("");
+			fScreenshotView->SetScreenshot(NULL, BString());
+			return;
+		}
+		fIconView->SetIcon(item->Icon());
+
+		BString installedPath;
+		bool home = false;
+		bool installed = item->Installed()
+			&& FindInstalledPackageFile(item->PackageName(), &installedPath, &home);
+		// Without the repo caches' info (R1 Beta 4), the installed file's.
+		if (item->Homepage().Length() == 0 && installed) {
+			BPackageInfo info;
+			if (info.ReadFromPackageFile(installedPath.String()) == B_OK
+					&& !info.URLList().IsEmpty())
+				item->SetHomepage(info.URLList().StringAt(0));
+		}
+		fHomepageView->SetURL(item->Homepage());
+
+		off_t size = 0;
+		BEntry file(installedPath.String());
+		if (installed && file.GetSize(&size) == B_OK)
+			fInstalledSizeView->SetText(TF(kInstalledSize, FormatSize(size).String()));
+		else
+			fInstalledSizeView->SetText("");
+		if (item->DownloadSize() > 0) {
+			fDownloadSizeView->SetText(
+				TF(kDownloadSize, FormatSize(item->DownloadSize()).String()));
+		} else
+			fDownloadSizeView->SetText("");
+
+		BString key = _ExtrasKey(item);
+		std::map<BString, BBitmap*>::const_iterator shot = fScreenshots.find(key);
+		if (shot != fScreenshots.end()) {
+			fScreenshotView->SetScreenshot(shot->second, fScreenshotPaths[key]);
+			return;
+		}
+		fScreenshotView->SetScreenshot(NULL, BString());
+		if (fScreenshotPending.find(key) != fScreenshotPending.end())
+			return;
+		ExtraJob* job = new ExtraJob;
+		job->target = BMessenger(this);
+		job->name = item->PackageName();
+		job->repoUrl = item->RepoUrl();
+		job->key = key;
+		job->path = ScreenshotCachePath(item->RepoUrl(), item->PackageName());
+		thread_id t = spawn_thread(ScreenshotThreadFunc, "appmarket-screenshot",
+			B_LOW_PRIORITY, job);
+		if (t >= 0) {
+			fScreenshotPending.insert(key);
+			resume_thread(t);
+		} else
+			delete job;
+	}
+
 	PackageItem* _FindPackage(const BString& name) const
 	{
 		for (int32 i = 0; i < fAllPackages.CountItems(); i++) {
@@ -3950,7 +5112,7 @@ private:
 	// One pkgman transaction for `names`; `label` names it in the status
 	// line (a package name, or "3 packages").
 	void _StartJob(JobKind kind, const BStringList& names, const BString& label,
-		const BStringList* addRepos = NULL)
+		const BStringList* addRepos = NULL, const RevertTarget* revert = NULL)
 	{
 		fOperationInProgress = true;
 		PackageItem::sButtonsEnabled = false;
@@ -3971,6 +5133,7 @@ private:
 		// Commandeered as this run's live log (see kMsgInstallLog) until
 		// the user selects something else.
 		fDescriptionView->SetText("");
+		fPanelShowsLog = true;
 
 		InstallJob* job = new InstallJob;
 		job->target = BMessenger(this);
@@ -3978,7 +5141,11 @@ private:
 		job->names = names;
 		for (int32 i = 0; i < names.CountStrings(); i++) {
 			PackageItem* item = _FindPackage(names.StringAt(i));
-			if (kind == kJobRevert && item != NULL) {
+			if (kind == kJobRevert && revert != NULL) {
+				job->versions.Add(revert->version);
+				job->revertPath = revert->path;
+				job->home = revert->home;
+			} else if (kind == kJobRevert && item != NULL) {
 				job->versions.Add(item->RevertVersion());
 				job->revertPath = item->RevertPath();
 				job->home = item->RevertHome();
@@ -4116,13 +5283,15 @@ private:
 
 		BBitmap* icon = NULL;
 		message->FindPointer("icon", (void**)&icon);
+		int64 size = -1;
+		message->FindInt64("size", &size);
 
 		// A refresh happened while this fetch was still in flight -- the
 		// PackageItem it was for is already gone, so just free the icon
 		// and skip matching it to anything.
 		if (generation != fIconGeneration) {
 			delete icon;
-		} else if (icon != NULL) {
+		} else {
 			PackageItem* target = NULL;
 			for (int32 i = 0; i < fAllPackages.CountItems(); i++) {
 				PackageItem* candidate = fAllPackages.ItemAt(i);
@@ -4133,10 +5302,16 @@ private:
 				}
 			}
 			if (target != NULL) {
-				target->SetIcon(icon);
-				int32 visibleIndex = fListView->IndexOf(target);
-				if (visibleIndex >= 0)
-					fListView->InvalidateItem(visibleIndex);
+				if (size > 0)
+					target->SetDownloadSize(size);
+				if (icon != NULL) {
+					target->SetIcon(icon);
+					int32 visibleIndex = fListView->IndexOf(target);
+					if (visibleIndex >= 0)
+						fListView->InvalidateItem(visibleIndex);
+				}
+				if (target == fDescribedItem)
+					_UpdateDetailPanel(target);
 			} else {
 				delete icon;
 			}
@@ -4174,6 +5349,24 @@ private:
 	int32 fUpdateCount;
 	// Whose text the description panel shows (see kMsgSelectionChanged).
 	PackageItem* fDescribedItem;
+	// Whether it shows a job's log instead (see _StartJob).
+	bool fPanelShowsLog;
+
+	IconView* fIconView;
+	LinkView* fHomepageView;
+	BStringView* fInstalledSizeView;
+	BStringView* fDownloadSizeView;
+	ScreenshotView* fScreenshotView;
+
+	// The session's changelogs (empty: none) and screenshots (NULL: none),
+	// by _ExtrasKey, and those being fetched.
+	std::map<BString, BString> fChangelogs;
+	std::set<BString> fChangelogPending;
+	std::map<BString, BBitmap*> fScreenshots;
+	std::map<BString, BString> fScreenshotPaths;
+	std::set<BString> fScreenshotPending;
+
+	BMessenger fHistoryWindow;
 
 	// The bundles that apply here, as resolved by LoadBundles.
 	std::vector<Bundle> fBundles;

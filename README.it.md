@@ -8,7 +8,7 @@ R AppMarket ti permette di cercare e installare tutte le app di ogni repository 
 
 ## Aggiornamenti
 
-I pacchetti installati che hanno una versione più recente in un repository sono segnati con **aggiornamento**, con entrambe le versioni sotto il nome. **Mostra: Aggiornamenti** elenca solo quelli; il pulsante **Aggiorna** di una riga aggiorna quel pacchetto, **Aggiorna tutto** li aggiorna tutti con un solo `pkgman update`. I repository vengono controllati (`pkgman refresh`) all'avvio di R AppMarket e di nuovo con **Repository > Cerca aggiornamenti**.
+I pacchetti installati che hanno una versione più recente in un repository sono segnati con **aggiornamento**, con entrambe le versioni sotto il nome. **Mostra: Aggiornamenti** elenca solo quelli; il pulsante **Aggiorna** di una riga aggiorna quel pacchetto, **Aggiorna tutto** li aggiorna tutti con un solo `pkgman update`. I repository vengono controllati (`pkgman refresh`) all'avvio di R AppMarket e di nuovo con **Repository > Cerca aggiornamenti**. Se il repository pubblica il registro delle modifiche del pacchetto (vedi [Formato del repository](#formato-del-repository)), la descrizione elenca le novità rispetto alla versione installata.
 
 ## Sicurezza
 
@@ -23,6 +23,7 @@ I pacchetti installati che hanno una versione più recente in un repository sono
   Per controllare a mano un computer, scarica [verify-repo.sh](https://pkgman.rainygirl.com/verify-repo.sh) ed esegui `sh verify-repo.sh`; mostra la stessa impronta.
 - **Modifiche sicure.** Ogni modifica viene prima chiesta a pkgman senza eseguirla. Se pkgman rimuoverebbe anche pacchetti che non hai chiesto di rimuovere, ne riporterebbe altri a versioni precedenti o toccherebbe il pacchetto di sistema (`haiku`, `haiku_loader`, `haiku_x86`), R AppMarket si ferma ed elenca quelle modifiche.
 - **Ripristino.** Haiku conserva i pacchetti sostituiti da ogni modifica (in `/boot/system/packages/administrative/state_*`). Se ha conservato una versione precedente di un pacchetto installato, seleziona il pacchetto e fai clic su **Ripristina &lt;versione&gt;**.
+- **Cronologia.** **File > Cronologia** elenca, dal più recente, ogni installazione, aggiornamento, disinstallazione e ripristino eseguiti da R AppMarket (conservati in `~/config/settings/RAppMarket_history`, gli ultimi 1000). Per una voce, **Ripristina a prima di questa modifica** reinstalla la versione che il pacchetto aveva prima, se il sistema ne ha conservato il file; altrimenti il pulsante è disattivato.
 - **Controllo dello stato.** Il pacchetto installa anche `renku-doctor`, un controllo dei pacchetti installati per i problemi che hanno davvero impedito l'avvio (un pacchetto attivato mancante, dipendenze non soddisfatte, transazioni rimaste, vecchi driver lasciati in `non-packaged`). Viene eseguito in silenzio un minuto dopo ogni accesso e mostra una notifica solo se qualcosa non va; l'ultimo rapporto è in `~/config/settings/renku-doctor/last.txt` e `echo off > ~/config/settings/renku-doctor/boot_check` lo disattiva. `renku-doctor --fix` propone di spostare (mai cancellare) i vecchi file non-packaged e le transazioni rimaste in `~/renku-doctor-backup/`, con uno `restore.sh` che li rimette a posto; i percorsi elencati in `~/config/settings/renku-doctor/keep` non vengono toccati.
 
 ## Raccolte
@@ -84,6 +85,25 @@ sh /tmp/install.sh
 ```
 
 `sh install.sh --help` elenca le opzioni (`--with-webpositive`, `--with-system` per arm64, `--repo-only`, `--bundle`, `--list-bundles`).
+
+## Formato del repository
+
+R AppMarket costruisce l'elenco dal `packages.txt` di ogni repository (un nome di pacchetto per riga) e legge il resto dai file che scarica pkgman (`repo`, `repo.info`, `packages/`). Accanto a questi un repository può offrire, per ogni pacchetto, due file facoltativi; se mancano, semplicemente non viene mostrato nulla:
+
+- `changelogs/<pacchetto>.txt`: testo UTF-8 a blocchi, ognuno dei quali inizia con una riga `== <versione>-<revisione>` seguita dalle modifiche di quella versione. Quando un pacchetto installato ha un aggiornamento, i blocchi più recenti della versione installata (fino a quella del repository) compaiono sotto la descrizione. Una traduzione può stare accanto come `changelogs/<pacchetto>.<lingua>.txt` (`ko`, `ja`, `it`, `fr` o `es`) e viene usata al suo posto in quella lingua.
+
+  ```
+  == 1.2.0-1
+  - Finestra della cronologia
+  - Novità degli aggiornamenti
+
+  == 1.1.0-1
+  - Repository firmato
+  ```
+
+- `screenshots/<pacchetto>.png`: mostrato, ridotto, nel pannello a sinistra della descrizione; un clic lo apre a grandezza piena.
+
+Il pannello mostra anche l'icona del pacchetto, la sua homepage (il primo URL delle informazioni del pacchetto; un clic la apre nel browser) e le dimensioni installata e da scaricare.
 
 ## Licenza
 
