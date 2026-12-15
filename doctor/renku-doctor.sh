@@ -19,11 +19,16 @@
 #                 only while no pkgman, HaikuDepot or SoftwareUpdater runs and
 #                 only when the entry is older than the volume's newest
 #                 state_* directory or an hour old.
-#             Asks y/N for each one; nothing else is ever moved.
+#             Crash reports (*.report) on the Desktop go to
+#             ~/config/settings/renku-doctor/crash-reports/<YYYY-MM-DD>/,
+#             with a restore.sh there too.
+#             Asks y/N for each one; nothing else is ever moved. A stuck
+#             Debugger is never stopped: --fix prints the kill command.
 #   --yes     with --fix: move every one without asking. Without a terminal
 #             and without --yes, --fix moves nothing.
 #
-# Without --fix it changes nothing. Each finding is printed as OK, WARN or
+# Without --fix it changes nothing, except its own note of when it first saw
+# each Debugger and crashed team (~/config/settings/renku-doctor/debugger-seen). Each finding is printed as OK, WARN or
 # FAIL, with what to do about it. Exit status (of the checks, before any
 # move): 0 all OK, 1 warnings only, 2 any FAIL.
 #
@@ -44,12 +49,21 @@
 #     the same path -- a test driver left there keeps running after the
 #     package that fixed it is installed;
 #   - the boot loader package, free space, and this boot's own verdict;
+#   - crashed teams debug_server holds waiting for an answer (its alert can
+#     hide behind a full-screen app), a Debugger left running for more than
+#     RENKU_DOCTOR_DEBUGGER_MINUTES (default 10) between two runs, and crash
+#     reports piling up on the Desktop;
 #   - Wi-Fi, on machines that have it: the wireless driver and which copy
 #     of it loads, the *_wifi_firmwares packages the haiku package requires
 #     (one left unactivated on 2026-12-15 raised the problem window), this
 #     boot's joins from the syslog -- a driver whose net80211 keeps scanning
 #     while it authenticates logs scan_done lines between the attempt and the
 #     deauth, and its joins fail -- and the current network, route and DNS.
+#
+# RENKU_DOCTOR_PS_FIXTURES names a directory whose files ps and
+# ps-debug_server hold the output of `ps` and `ps -a debug_server`;
+# RENKU_DOCTOR_NOW (seconds since 1970) and RENKU_DOCTOR_UPTIME (a line like
+# uptime's) stand in for the clock (tests).
 #
 # Only the shell and Haiku's `package`/`listimage`/`df` are required (--fix
 # also uses mkdir, mv, date and ps; the Wi-Fi part ifconfig, route and
@@ -461,9 +475,38 @@ for np in "$SYSTEM/non-packaged" "$HOME_CONFIG/non-packaged"; do
 		done
 	done
 done
+# Blocked entries ("Package haiku { BlockedEntries { add-ons/media/x } }"):
+# each hides a packaged file, usually so that a non-packaged copy is the only
+# one loaded -- once that copy is gone, nothing provides the file at all.
 if [ -f "$SYSTEM/settings/packages" ]; then
-	warn "package entries are blocked in $SYSTEM/settings/packages"
-	hint "a blocklist hides a path, not a version: it also hides a fixed copy shipped later"
+	pkg=; inblk=no; nblk=0
+	while IFS= read -r l || [ -n "$l" ]; do
+		l=${l#"${l%%[! 	]*}"}; l=${l%"${l##*[! 	]}"}
+		case "$l" in
+			"Package "*) pkg=${l#Package }; pkg=${pkg%%[ 	{]*} ;;
+			BlockedEntries*) inblk=yes ;;
+			'}'*) inblk=no ;;
+			''|'#'*) ;;
+			*)
+				[ "$inblk" = yes ] || continue
+				e=${l#\"}; e=${e%\"}
+				nblk=$((nblk + 1))
+				rep=
+				for np in "$HOME_CONFIG/non-packaged" "$SYSTEM/non-packaged"; do
+					[ -e "$np/$e" ] && { rep="$np/$e"; break; }
+				done
+				if [ -n "$rep" ]; then
+					warn "package ${pkg:-?} entry $e is blocked in $SYSTEM/settings/packages; $rep is used instead"
+					hint "a blocklist hides a path, not a version: it also hides a fixed copy the package ships later. Once the package has the fix, remove the entry (as root, then reboot)"
+				else
+					warn "package ${pkg:-?} entry $e is blocked in $SYSTEM/settings/packages and no non-packaged copy replaces it: nothing provides it now"
+					hint "remove the entry from $SYSTEM/settings/packages and reboot to get the packaged one back"
+				fi ;;
+		esac
+	done < "$SYSTEM/settings/packages"
+	if [ $nblk -eq 0 ]; then
+		info "$SYSTEM/settings/packages exists but blocks no entry"
+	fi
 fi
 
 # 5. boot loader (BIOS machines boot the haiku_loader package's file)
@@ -520,6 +563,138 @@ if [ -r "$SYSLOG_DIR/syslog" ]; then
 			hint "if a \"package problems\" window is open, answer Cancel; see the unmet requirements above" ;;
 		*) echo "INFO  no package_daemon verdict for this boot in the syslog" ;;
 	esac
+fi
+
+# 7b. crashed teams, Debugger, crash reports
+# debug_server keeps a crashed team alive, its threads stopped, until its
+# alert is answered, with a "team <id> handler" thread for each; a Debugger
+# window left open holds its team the same way. Neither goes away by itself,
+# and the alert can sit behind a full-screen app. ps tells no start time, so
+# the first sighting of each is remembered in $DBG_SEEN (forgotten once the
+# team is gone or the machine rebooted).
+DBG_SEEN=$HOME_CONFIG/settings/renku-doctor/debugger-seen
+DBG_MIN=${RENKU_DOCTOR_DEBUGGER_MINUTES:-10}
+CRASHDIR=$HOME_CONFIG/settings/renku-doctor/crash-reports
+# ps, or its stand-in file under RENKU_DOCTOR_PS_FIXTURES (ps, ps-debug_server)
+ps_out() {	# fixture-name [ps args]
+	nm=$1; shift
+	if [ -n "${RENKU_DOCTOR_PS_FIXTURES:-}" ]; then
+		[ -f "$RENKU_DOCTOR_PS_FIXTURES/$nm" ] || return 1
+		while IFS= read -r l || [ -n "$l" ]; do printf '%s\n' "$l"; done < "$RENKU_DOCTOR_PS_FIXTURES/$nm"
+	else
+		ps "$@" 2>/dev/null
+	fi
+}
+# "<path, may have blanks>   <id> <threads> <gid> <uid>" -> PT_NAME, PT_ID
+parse_team() {
+	l=$1; l=${l%"${l##*[! ]}"}
+	for _ in 1 2 3; do l=${l%[ ]*}; l=${l%"${l##*[! ]}"}; done
+	PT_ID=${l##*[ ]}; l=${l%[ ]*}; PT_NAME=${l%"${l##*[! ]}"}
+	case "$PT_ID" in ''|*[!0-9]*) return 1 ;; esac
+	return 0
+}
+# seconds since boot from uptime ("up 2 days,  3:04," "up 0:13," "up 5 min,")
+uptime_s() {
+	if [ -n "${RENKU_DOCTOR_UPTIME:-}" ]; then u=$RENKU_DOCTOR_UPTIME
+	else u=$(uptime 2>/dev/null) || return 1; fi
+	u=${u#*up }; u=${u%%user*}; u=${u%,*}
+	us=0; prev=0
+	for w in $u; do
+		w=${w%,}
+		case "$w" in
+			day|days) us=$((us + prev * 86400)) ;;
+			min|mins) us=$((us + prev * 60)) ;;
+			sec|secs) us=$((us + prev)) ;;
+			*:*) h=${w%%:*}; m=${w#*:}; m=${m#0}; us=$((us + h * 3600 + ${m:-0} * 60)) ;;
+		esac
+		case "$w" in *[!0-9]*) ;; *) prev=$w ;; esac
+	done
+	printf '%s' "$us"
+}
+now=${RENKU_DOCTOR_NOW:-$(date +%s 2>/dev/null)}
+case "$now" in ''|*[!0-9]*) now= ;; esac
+boot=
+[ -n "$now" ] && up=$(uptime_s) && [ -n "$up" ] && boot=$((now - up - 120))
+
+# kind<TAB>id<TAB>name for each crashed team and each Debugger
+: > "$T/dbg"
+if ps_out ps > "$T/teams"; then
+	while IFS= read -r l; do
+		parse_team "$l" || continue
+		case "$PT_NAME" in */Debugger|Debugger) printf 'D\t%s\t%s\n' "$PT_ID" "$PT_NAME" >> "$T/dbg" ;; esac
+	done < "$T/teams"
+	ps_out ps-debug_server -a debug_server > "$T/dsthreads"
+	while IFS= read -r l; do
+		case "$l" in "team "[0-9]*" handler"*)
+			id=${l#team }; id=${id%% *}
+			nm=unknown
+			while IFS= read -r t; do
+				parse_team "$t" && [ "$PT_ID" = "$id" ] && nm=$PT_NAME
+			done < "$T/teams"
+			printf 'H\t%s\t%s\n' "$id" "$nm" >> "$T/dbg" ;;
+		esac
+	done < "$T/dsthreads"
+	# first sightings: kept for teams still there, from this boot
+	: > "$T/seen"
+	while IFS='	' read -r k id nm; do
+		first=
+		if [ -f "$DBG_SEEN" ]; then
+			while read -r sk sid sfirst; do
+				[ "$sk $sid" = "$k $id" ] || continue
+				[ -n "$boot" ] && [ "$sfirst" -lt "$boot" ] 2>/dev/null && continue
+				first=$sfirst
+			done < "$DBG_SEEN"
+		fi
+		[ -n "$first" ] || first=$now
+		printf '%s %s %s\n' "$k" "$id" "$first" >> "$T/seen"
+		age=
+		[ -n "$now" ] && [ -n "$first" ] && age=$(((now - first) / 60))
+		if [ -z "$age" ] || [ "$first" = "$now" ]; then
+			since="first seen now; run renku-doctor again later to tell whether it is stuck"
+		else
+			since="seen for at least $age min"
+		fi
+		case "$k" in
+			H)
+				if [ -n "$age" ] && [ "$first" != "$now" ] && [ "$age" -ge "$DBG_MIN" ]; then
+					warn "team $id ($nm) crashed and is held by debug_server, waiting for an answer ($since)"
+				else
+					info "team $id ($nm) crashed and is held by debug_server, waiting for an answer ($since)"
+				fi
+				hint "its alert may be behind a full-screen app: answer it there (Save report / Terminate). To end it from Terminal: kill $id -- renku-doctor never does this itself" ;;
+			D)
+				if [ -n "$age" ] && [ "$first" != "$now" ] && [ "$age" -ge "$DBG_MIN" ]; then
+					warn "Debugger (team $id) has been running for $age min or more: stuck, or a window nobody uses?"
+					hint "if nobody is debugging with it: kill $id (and kill -9 $id if it stays) -- renku-doctor never does this itself"
+					[ "$FIX" = yes ] && printf 'debugger\t%s\n' "$id" >> "$T/fixnote"
+				else
+					info "Debugger runs (team $id; $since)"
+				fi ;;
+		esac
+	done < "$T/dbg"
+	if [ -s "$T/seen" ] || [ -f "$DBG_SEEN" ]; then
+		mkdir -p "${DBG_SEEN%/*}" 2>/dev/null && cp "$T/seen" "$DBG_SEEN" 2>/dev/null
+	fi
+	[ -s "$T/dbg" ] || ok "no crashed team waiting in debug_server, no Debugger running"
+fi
+
+# crash reports debug_server and Debugger save on the Desktop
+nrep=0; replist=
+for f in "$HOME_DIR"/Desktop/*.report; do
+	[ -f "$f" ] || continue
+	kept "$f" && continue
+	nrep=$((nrep + 1))
+	[ $nrep -le 5 ] && replist="$replist ${f##*/};"
+	candidate report "$f"
+done
+if [ $nrep -gt 0 ]; then
+	[ $nrep -gt 5 ] && replist="$replist ..."
+	if [ $nrep -ge 3 ]; then
+		warn "$nrep crash reports on the Desktop:${replist%;}"
+	else
+		info "$nrep crash report(s) on the Desktop:${replist%;}"
+	fi
+	hint "read what crashed, then renku-doctor --fix moves them (not deletes) to $CRASHDIR/<date>/"
 fi
 
 # 8. Wi-Fi (only on machines with wireless hardware or a wireless interface)
@@ -781,6 +956,10 @@ movable() {	# kind path
 			esac
 			[ -f "$2" ] || return 1
 			case "${2##*/}" in *.hpkg) return 1 ;; esac ;;
+		report)
+			case "$2" in "$HOME_DIR/Desktop/"*.report) ;; *) return 1 ;; esac
+			case "${2#"$HOME_DIR/Desktop/"}" in */*) return 1 ;; esac
+			[ -f "$2" ] || return 1 ;;
 		transaction)
 			for v in $VOLUMES; do
 				case "$2" in "$v/packages/administrative/transaction-"*)
@@ -810,6 +989,11 @@ quote() {
 n=0
 while IFS= read -r l; do n=$((n + 1)); done < "$T/fix"
 echo
+if [ -s "$T/fixnote" ]; then
+	while IFS='	' read -r k id; do
+		echo "--fix: Debugger (team $id) is left running: it may hold work. To stop it yourself: kill $id"
+	done < "$T/fixnote"
+fi
 if [ $n -eq 0 ]; then
 	echo "--fix: nothing to move"
 	exit $status
@@ -824,9 +1008,29 @@ stamp=$(date +%Y%m%d-%H%M%S 2>/dev/null) || stamp=
 [ -n "$stamp" ] || stamp=backup-$$
 BACKUP="$HOME_DIR/renku-doctor-backup/$stamp"
 [ -e "$BACKUP" ] && BACKUP="$BACKUP-$$"
-echo "--fix: $n item(s) can be moved (not deleted) to $BACKUP"
+day=$(date +%Y-%m-%d 2>/dev/null) || day=
+REPORTS="$CRASHDIR/${day:-$stamp}"
+echo "--fix: $n item(s) can be moved (not deleted): files to $BACKUP, crash reports to $REPORTS"
 
-moved=0; skipped=0
+# A restore.sh in a folder things are moved into, that moves them back.
+ensure_restore() {	# folder
+	[ -f "$1/restore.sh" ] && return 0
+	mkdir -p "$1" || return 1
+	{
+		echo '#!/bin/sh'
+		echo "# Written by renku-doctor --fix: moves what it moved here back."
+		echo '#   sh restore.sh'
+		echo 'case "$0" in */*) here=${0%/*} ;; *) here=. ;; esac'
+		echo 'r() {'
+		echo '	if [ -e "$2" ] || [ -L "$2" ]; then echo "exists, left alone: $2"; return 1; fi'
+		echo '	mkdir -p "${2%/*}" && mv "$here/$1" "$2" && echo "restored: $2"'
+		echo '}'
+	} > "$1/restore.sh"
+	chmod 755 "$1/restore.sh" 2>/dev/null
+	return 0
+}
+
+moved=0; skipped=0; undo=
 # the answers come from stdin, so the list is read from another descriptor
 exec 3< "$T/fix"
 while IFS='	' read -r kind path <&3; do
@@ -847,31 +1051,26 @@ while IFS='	' read -r kind path <&3; do
 	if [ "$YES" = no ]; then
 		case "$kind" in
 			shadow) printf 'Move the older non-packaged file %s? [y/N] ' "$path" ;;
+			report) printf 'Move the crash report %s? [y/N] ' "$path" ;;
 			*) printf 'Move the leftover transaction entry %s? [y/N] ' "$path" ;;
 		esac
 		ans=
 		read -r ans || ans=
 		case "$ans" in y|Y|yes|YES|Yes) ;; *) skipped=$((skipped + 1)); continue ;; esac
 	fi
-	dest="$BACKUP$path"
-	if [ ! -d "$BACKUP" ]; then
-		mkdir -p "$BACKUP" || { echo "--fix: cannot create $BACKUP"; break; }
-		{
-			echo '#!/bin/sh'
-			echo "# Written by renku-doctor --fix: moves what it moved here back."
-			echo '#   sh restore.sh'
-			echo 'case "$0" in */*) here=${0%/*} ;; *) here=. ;; esac'
-			echo 'r() {'
-			echo '	if [ -e "$2" ] || [ -L "$2" ]; then echo "exists, left alone: $2"; return 1; fi'
-			echo '	mkdir -p "${2%/*}" && mv "$here/$1" "$2" && echo "restored: $2"'
-			echo '}'
-		} > "$BACKUP/restore.sh"
-		chmod 755 "$BACKUP/restore.sh" 2>/dev/null
+	if [ "$kind" = report ]; then
+		base=$REPORTS; rel=${path##*/}
+		[ -e "$base/$rel" ] && rel="$rel.$$"
+	else
+		base=$BACKUP; rel=${path#/}
 	fi
+	dest="$base/$rel"
+	ensure_restore "$base" || { echo "--fix: cannot create $base"; break; }
 	if mkdir -p "${dest%/*}" && mv "$path" "$dest"; then
-		printf 'r %s %s\n' "$(quote "${path#/}")" "$(quote "$path")" >> "$BACKUP/restore.sh"
+		printf 'r %s %s\n' "$(quote "$rel")" "$(quote "$path")" >> "$base/restore.sh"
 		echo "      moved: $path"
 		moved=$((moved + 1))
+		case " $undo " in *" $base/restore.sh "*) ;; *) undo="$undo $base/restore.sh" ;; esac
 	else
 		echo "      could not move: $path"
 		skipped=$((skipped + 1))
@@ -880,7 +1079,8 @@ done
 exec 3<&-
 
 if [ $moved -gt 0 ]; then
-	echo "--fix: moved $moved, left $skipped; to undo: sh $BACKUP/restore.sh"
+	echo "--fix: moved $moved, left $skipped; to undo:"
+	for u in $undo; do echo "      sh $u"; done
 else
 	echo "--fix: nothing moved"
 fi
