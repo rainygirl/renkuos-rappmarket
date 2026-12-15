@@ -121,6 +121,11 @@ enum StringKey {
 	kChangelogTitle,       // "What's new:" above an update's changelog
 	kInstalledSize,        // "Installed: %s" -- a size
 	kDownloadSize,         // "Download: %s" -- a size
+	kRepoBadgeUnsigned,    // warning badge: no signature R AppMarket can check
+	kRepoWarnUnsigned,     // "%s has no signature..." -- repo host
+	kRepoWarnHttp,         // "%s is reached over plain http..." -- repo host
+	kRepoUseAnyway,
+	kRepoUseButton,
 	kStringCount
 };
 
@@ -236,6 +241,11 @@ static const char* kTable[kStringCount][6] = {
 	/* kChangelogTitle      */ {"What's new:", "새로운 점:", "新機能:", "Novità:", "Nouveautés :", "Novedades:"},
 	/* kInstalledSize       */ {"Installed: %s", "설치 크기: %s", "インストールサイズ: %s", "Installato: %s", "Installé : %s", "Instalado: %s"},
 	/* kDownloadSize        */ {"Download: %s", "다운로드: %s", "ダウンロード: %s", "Download: %s", "Téléchargement : %s", "Descarga: %s"},
+	/* kRepoBadgeUnsigned   */ {"unsigned", "서명 없음", "署名なし", "non firmato", "non signé", "sin firma"},
+	/* kRepoWarnUnsigned    */ {"%s has no signature R AppMarket can check, so nobody can tell whether its packages were altered.", "%s 저장소에는 R AppMarket이 확인할 수 있는 서명이 없습니다. 패키지가 바뀌어 있어도 알 수 없습니다.", "%s には R AppMarket が確認できる署名がありません。パッケージが改ざんされていても分かりません。", "%s non ha una firma che R AppMarket possa verificare: non si può sapere se i suoi pacchetti sono stati alterati.", "%s n'a aucune signature que R AppMarket puisse vérifier : impossible de savoir si ses paquets ont été modifiés.", "%s no tiene ninguna firma que R AppMarket pueda comprobar: no se puede saber si sus paquetes se alteraron."},
+	/* kRepoWarnHttp        */ {"%s is reached over plain http: anything between here and the server can change what it sends.", "%s 저장소는 암호화되지 않은 http로 연결됩니다. 서버와 이 컴퓨터 사이에서 내용이 바뀔 수 있습니다.", "%s には暗号化されていない http で接続します。途中で内容が書き換えられる可能性があります。", "%s si raggiunge tramite http non cifrato: qualsiasi punto tra qui e il server può modificare ciò che invia.", "%s est joint en http non chiffré : tout intermédiaire entre ici et le serveur peut modifier ce qu'il envoie.", "%s se alcanza por http sin cifrar: cualquier punto entre aquí y el servidor puede cambiar lo que envía."},
+	/* kRepoUseAnyway       */ {"Use this repository anyway?", "그래도 이 저장소를 사용하시겠습니까?", "それでもこのリポジトリを使いますか?", "Usare comunque questo repository?", "Utiliser quand même ce dépôt ?", "¿Usar este repositorio de todos modos?"},
+	/* kRepoUseButton       */ {"Use it", "사용", "使う", "Usa", "Utiliser", "Usar"},
 };
 
 static const char* kLanguageCodes[6] = {"en", "ko", "ja", "it", "fr", "es"};

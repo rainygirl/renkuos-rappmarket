@@ -247,6 +247,28 @@ TestRepoURL()
 
 
 static void
+TestRepoTrust()
+{
+	Check(RepoTrust("https://pkgman.rainygirl.com/x86_64") == kRepoTrusted,
+		"our repository: trusted");
+	Check(RepoTrust("http://pkgman.rainygirl.com/x86_64") == kRepoPlainHttp,
+		"our repository over http: signed, but http");
+	Check(RepoTrust("http://fatelk.com/repo_64") == (kRepoUnsigned | kRepoPlainHttp),
+		"http and unsigned");
+	Check(RepoTrust("HTTP://fatelk.com/repo_64") == (kRepoUnsigned | kRepoPlainHttp),
+		"HTTP in capitals");
+	Check(RepoTrust("https://kiri.sen-labs.org/x86_64") == kRepoUnsigned,
+		"https, unsigned");
+	Check(SameRepoURL("http://Fatelk.com/repo_64/", "HTTP://fatelk.com/repo_64"),
+		"same repository: case of the host, trailing slash");
+	Check(!SameRepoURL("http://fatelk.com/Repo_64", "http://fatelk.com/repo_64"),
+		"path case matters");
+	Check(!SameRepoURL("https://fatelk.com/repo_64", "http://fatelk.com/repo_64"),
+		"scheme matters");
+}
+
+
+static void
 TestPlan()
 {
 	std::vector<std::string> offending;
@@ -587,6 +609,7 @@ main(int argc, char** argv)
 	TestFetch(argv[2]);
 	TestSumsParsing();
 	TestRepoURL();
+	TestRepoTrust();
 	TestPlan();
 	TestPlanRun();
 	TestCurlExit();
