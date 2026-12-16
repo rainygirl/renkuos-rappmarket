@@ -1899,6 +1899,8 @@ struct StatusJob {
 	BStringList names;
 };
 
+static void FetchRepoNotices(BMessage* done);
+
 // Reports, for every listed package that is installed, its installed
 // version and -- if a repo has a newer one -- that version. With `refresh`
 // it first runs `pkgman refresh`, so the repo caches are current, and checks
@@ -1919,6 +1921,7 @@ StatusThreadFunc(void* data)
 		done.AddString("sigreason", reason);
 		done.AddBool("signoopenssl", noOpenssl);
 		done.AddBool("sigbackup", backupKey);
+		FetchRepoNotices(&done);
 	}
 
 	VersionMap installed, latest;
@@ -2404,6 +2407,116 @@ ChangelogThreadFunc(void* data)
 	job->target.SendMessage(&done);
 	delete job;
 	return 0;
+}
+
+
+// --- repository notice -------------------------------------------------------
+//
+// A signed repository can carry a short message, notice.txt (notice.<lang>.txt
+// for the UI language, when there is one), shown once in an alert: only when
+// its signed SHA256SUMS lists it (see SafeOps.h, VerifiedNotice), at most
+// 4 KiB of plain text. Checked after each refresh, for every signed
+// repository pkgman is configured with; RAPPMARKET_EXTRAS_URL is honoured as
+// for changelogs. Which notices were shown is kept, by their sha256, in
+// RAppMarket_notices in the settings directory.
+
+static BString
+NoticesSeenPath()
+{
+	BPath path;
+	if (find_directory(B_USER_SETTINGS_DIRECTORY, &path) != B_OK)
+		return BString();
+	path.Append("RAppMarket_notices");
+	return BString(path.Path());
+}
+
+
+static bool
+NoticeSeen(const BString& id)
+{
+	std::string text;
+	BString path = NoticesSeenPath();
+	if (path.Length() == 0 || !safeops::ReadFile(path.String(), &text))
+		return false;
+	std::vector<std::string> lines;
+	safeops::SplitLines(text, &lines);
+	for (size_t i = 0; i < lines.size(); i++) {
+		if (safeops::Trim(lines[i]) == id.String())
+			return true;
+	}
+	return false;
+}
+
+
+// Remembers `id` as shown; keeps the newest 50.
+static void
+RememberNotice(const BString& id)
+{
+	BString path = NoticesSeenPath();
+	if (path.Length() == 0 || NoticeSeen(id))
+		return;
+	std::string text;
+	safeops::ReadFile(path.String(), &text);
+	std::vector<std::string> lines;
+	safeops::SplitLines(text, &lines);
+	lines.push_back(id.String());
+	std::string out;
+	for (size_t i = lines.size() > 50 ? lines.size() - 50 : 0; i < lines.size(); i++) {
+		if (!safeops::Trim(lines[i]).empty())
+			out += safeops::Trim(lines[i]) + "\n";
+	}
+	safeops::WriteFile(path.String(), out);
+}
+
+
+// Adds "notice", "noticeid" and "noticerepo" to `done` for each signed
+// repository's verified notice not shown before (one per distinct text).
+static void
+FetchRepoNotices(BMessage* done)
+{
+	if (!safeops::HaveCommand("openssl"))
+		return;
+	std::vector<SignedRepo> repos;
+	FindSignedRepos(&repos);
+	std::string dir = safeops::MakeTempDir();
+	if (dir.empty())
+		return;
+	std::string file = dir + "/notice.txt";
+	std::set<std::string> added;
+	const char* language = kLanguageCodes[LanguageIndex()];
+	for (size_t r = 0; r < repos.size(); r++) {
+		BString repoUrl(repos[r].url.c_str());
+		safeops::SignedSums sums;
+		if (!ChangelogSums(repoUrl, false, &sums))
+			continue;
+		std::vector<std::string> listed;
+		if (strcmp(language, "en") != 0)
+			listed.push_back(safeops::NoticeListedPath(language));
+		listed.push_back(safeops::NoticeListedPath(""));
+		BString base = ExtrasBase(repoUrl);
+		for (size_t i = 0; i < listed.size(); i++) {
+			// Only what the signed list names is downloaded at all.
+			if (listed[i].empty() || sums.find(listed[i]) == sums.end())
+				continue;
+			int status;
+			safeops::Run("rm -f " + safeops::Quote(file));
+			std::string cmd("curl -fsS -m 30 --max-filesize 4096 -o ");
+			cmd += safeops::Quote(file) + " ";
+			cmd += safeops::Quote(std::string(base.String()) + "/" + listed[i]);
+			cmd += " < /dev/null > /dev/null 2>&1";
+			safeops::Run(cmd, &status);
+			std::string text, id;
+			if (status != 0 || !safeops::VerifiedNotice(sums, listed[i], file, &text, &id))
+				continue;
+			if (added.insert(id).second && !NoticeSeen(BString(id.c_str()))) {
+				done->AddString("notice", text.c_str());
+				done->AddString("noticeid", id.c_str());
+				done->AddString("noticerepo", repoUrl);
+			}
+			break;	// the UI language's, else the English one
+		}
+	}
+	safeops::RemoveTree(dir);
 }
 
 
@@ -6203,12 +6316,32 @@ private:
 		fSignatureView->Invalidate();
 	}
 
+	// A repository's signed notice (FetchRepoNotices), once: remembered as
+	// shown before the alert goes up.
+	void _ShowRepoNotices(BMessage* message)
+	{
+		BString text, id, repo;
+		for (int32 i = 0; message->FindString("notice", i, &text) == B_OK; i++) {
+			if (message->FindString("noticeid", i, &id) != B_OK || NoticeSeen(id))
+				continue;
+			message->FindString("noticerepo", i, &repo);
+			RememberNotice(id);
+			BString body(TF(kRepoNotice, repo.String()));
+			body << "\n\n" << text;
+			BAlert* alert = new BAlert(T(kWindowTitle), body.String(), T(kOKButton),
+				NULL, NULL, B_WIDTH_AS_USUAL, B_INFO_ALERT);
+			alert->SetShortcut(0, B_ESCAPE);
+			alert->Go(NULL);
+		}
+	}
+
 	void _HandleStatusDone(BMessage* message)
 	{
 		bool refreshed = false, roster = false;
 		message->FindBool("refreshed", &refreshed);
 		message->FindBool("roster", &roster);
 		_ShowSignatureState(message);
+		_ShowRepoNotices(message);
 
 		std::map<BString, int32> reported;
 		BString name;

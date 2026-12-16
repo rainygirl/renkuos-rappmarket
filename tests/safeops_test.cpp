@@ -665,6 +665,93 @@ TestSignedChangelog(const std::string& dir)
 }
 
 
+// The repository notice: offline, with made-up lists and one signed with a
+// throwaway key, so that the whole chain (signature, listed name, sha256,
+// size, text) is covered without a notice on the live repository.
+static void
+TestNotice()
+{
+	Check(NoticeListedPath("") == "notice.txt" && NoticeListedPath("ko") == "notice.ko.txt"
+			&& NoticeListedPath("fil") == "notice.fil.txt",
+		"notice: listed path with and without a language");
+	Check(NoticeListedPath("k").empty() && NoticeListedPath("KO").empty()
+			&& NoticeListedPath("ko/x").empty() && NoticeListedPath("../a").empty()
+			&& NoticeListedPath("abcd").empty(),
+		"notice: no path for a language code that is not plain");
+
+	Check(IsValidUtf8("plain") && IsValidUtf8("\xed\x95\x9c\xea\xb8\x80")
+			&& IsValidUtf8("\xf0\x9f\x94\x91 key"),
+		"notice: UTF-8 (ASCII, Korean, a 4-byte character) accepted");
+	Check(!IsValidUtf8("\xc0\xaf") && !IsValidUtf8("\xed\xa0\x80")
+			&& !IsValidUtf8("abc\xe2\x82") && !IsValidUtf8("\xff")
+			&& !IsValidUtf8("\xf4\x90\x80\x80") && !IsValidUtf8("\xe0\x80\xaf"),
+		"notice: overlong, surrogate, truncated, invalid and too-high UTF-8 refused");
+
+	std::string work = MakeTempDir();
+	std::string file = work + "/notice";
+	std::string body = "\xef\xbb\xbfUpdate R AppMarket before 2027-01-31.\r\n"
+		"\xec\x97\x85\xeb\x8d\xb0\xec\x9d\xb4\xed\x8a\xb8\x20\xed\x95\x98\xec\x84\xb8\xec\x9a\x94\x2e\r\n"
+		"bell\x07here\n\n";
+	WriteFile(file, body);
+	std::string hash = FileSha256(file);
+	SignedSums sums;
+	sums.insert(std::make_pair(std::string("notice.txt"), hash));
+	std::string text = "left over", id;
+	Check(VerifiedNotice(sums, "notice.txt", file, &text, &id)
+			&& text == "Update R AppMarket before 2027-01-31.\n"
+				"\xec\x97\x85\xeb\x8d\xb0\xec\x9d\xb4\xed\x8a\xb8\x20\xed\x95\x98\xec\x84\xb8\xec\x9a\x94\x2e\n"
+				"bell here"
+			&& id == hash,
+		"notice: listed: shown without BOM, CRs and control characters; id is its sha256");
+	Check(!VerifiedNotice(sums, "notice.ko.txt", file, &text, &id) && text.empty() && id.empty(),
+		"notice: the file under another name is not shown");
+	Check(!VerifiedNotice(sums, "", file, &text), "notice: no listed path, nothing shown");
+	WriteFile(file, body + "slipped in\n");
+	Check(!VerifiedNotice(sums, "notice.txt", file, &text) && text.empty(),
+		"notice: a changed file is not shown");
+	Check(!VerifiedNotice(sums, "notice.txt", work + "/missing", &text),
+		"notice: a missing file is nothing to show");
+	std::string big(kMaxNoticeSize + 1, 'x');
+	WriteFile(file, big);
+	sums.insert(std::make_pair(std::string("notice.txt"), FileSha256(file)));
+	Check(!VerifiedNotice(sums, "notice.txt", file, &text),
+		"notice: over 4 KiB is not shown even when listed");
+	WriteFile(file, std::string(kMaxNoticeSize, 'y'));
+	sums.insert(std::make_pair(std::string("notice.txt"), FileSha256(file)));
+	Check(VerifiedNotice(sums, "notice.txt", file, &text) && text.size() == kMaxNoticeSize,
+		"notice: exactly 4 KiB is shown");
+	WriteFile(file, "bad \xff byte");
+	sums.insert(std::make_pair(std::string("notice.txt"), FileSha256(file)));
+	Check(!VerifiedNotice(sums, "notice.txt", file, &text),
+		"notice: not UTF-8: not shown even when listed");
+	WriteFile(file, " \r\n\t\n");
+	sums.insert(std::make_pair(std::string("notice.txt"), FileSha256(file)));
+	Check(!VerifiedNotice(sums, "notice.txt", file, &text),
+		"notice: only white space: nothing shown");
+
+	// signed with a throwaway key: verifies only with that key
+	std::string secret = work + "/throwaway.pem";
+	Run("openssl genpkey -algorithm ed25519 -out " + Quote(secret) + " 2>/dev/null");
+	std::string publicKey = Run("openssl pkey -in " + Quote(secret) + " -pubout 2>/dev/null");
+	WriteFile(file, "Repository notice\n");
+	std::string sumsPath = work + "/SHA256SUMS", sigPath = work + "/SHA256SUMS.sig";
+	WriteFile(sumsPath, FileSha256(file) + "  notice.txt\n"
+		"1111111111111111111111111111111111111111111111111111111111111111  repo\n");
+	Run("openssl pkeyutl -sign -rawin -inkey " + Quote(secret) + " -in " + Quote(sumsPath)
+		+ " 2>/dev/null | openssl base64 -A > " + Quote(sigPath) + " 2>/dev/null");
+	SignedSums signedSums;
+	const char* keys[] = { publicKey.c_str() };
+	Check(VerifySumsWithKeys(sumsPath, sigPath, keys, 1, work, &signedSums) == kSignatureOK
+			&& VerifiedNotice(signedSums, NoticeListedPath(""), file, &text)
+			&& text == "Repository notice",
+		"notice: in a signed list: verifies and is shown");
+	Check(VerifySumsWithKeys(sumsPath, sigPath, kTrustedKeys, kTrustedKeyCount, work,
+			&signedSums) == kSignatureBad && !VerifiedNotice(signedSums, "notice.txt", file, &text),
+		"notice: list signed by an unknown key: refused, notice not shown");
+	RemoveTree(work);
+}
+
+
 int
 main(int argc, char** argv)
 {
@@ -684,6 +771,7 @@ main(int argc, char** argv)
 	TestHistory();
 	TestChangelog();
 	TestSignedChangelog(argv[1]);
+	TestNotice();
 	TestSignature(argv[1]);
 	TestBackupKey();
 	TestFiles(argv[1]);

@@ -107,6 +107,8 @@ R AppMarket lists every repository's `packages.txt` (one package name per line) 
 
 That panel also shows the package's icon, its homepage (the first URL in its package info; a click opens it in the browser), and its installed and download sizes.
 
+`notice.txt` (since 1.2.6): a short message from the repository, at most 4 KiB of plain UTF-8 text, shown once in an alert after the list is refreshed (again only when its text changes). `notice.<lang>.txt` is used instead in that language. Like a changelog it is shown only when the signed `SHA256SUMS` lists it (as `notice.txt` or `notice.<lang>.txt`) with the sha256 of the file served; anything else shows nothing.
+
 ## License
 
 MIT.

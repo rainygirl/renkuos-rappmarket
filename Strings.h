@@ -163,6 +163,7 @@ enum StringKey {
 	kDoctorIgnoreGo,
 	kDoctorIgnoreFailed,   // "Could not write %s." -- the keep file
 	kDoctorOutput,         // "Other output:"
+	kRepoNotice,           // "Notice from %s:" -- repo URL, above its signed notice
 	kStringCount
 };
 
@@ -320,6 +321,7 @@ static const char* kTable[kStringCount][6] = {
 	/* kDoctorIgnoreGo      */ {"Ignore", "무시하기", "無視する", "Ignora", "Ignorer", "Ignorar"},
 	/* kDoctorIgnoreFailed  */ {"Could not write %s.", "%s에 쓸 수 없습니다.", "%s に書き込めませんでした。", "Impossibile scrivere %s.", "Impossible d'écrire %s.", "No se pudo escribir %s."},
 	/* kDoctorOutput        */ {"Other output:", "기타 출력:", "その他の出力:", "Altro output:", "Autre sortie :", "Otra salida:"},
+	/* kRepoNotice          */ {"Notice from %s (signed by the repository):", "%s의 공지 (저장소 서명 확인됨):", "%s からのお知らせ (リポジトリの署名で確認済み):", "Avviso da %s (firmato dal repository):", "Avis de %s (signé par le dépôt) :", "Aviso de %s (firmado por el repositorio):"},
 };
 
 static const char* kLanguageCodes[6] = {"en", "ko", "ja", "it", "fr", "es"};

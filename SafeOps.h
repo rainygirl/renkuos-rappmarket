@@ -21,7 +21,8 @@
 // Also the app's own small text formats: the history of what it changed
 // (AppendHistory, ParseHistory) and a repository's changelogs
 // (ParseChangelog, ChangelogSince; shown only when the signed list names
-// them: ChangelogListedPath, VerifiedChangelog).
+// them: ChangelogListedPath, VerifiedChangelog), and a repository's short
+// notice (NoticeListedPath, VerifiedNotice; likewise only when listed).
 //
 // Plain C++98 and std::string only, no Haiku API: the same code builds with
 // gcc2 and on a development host, where tests/safeops_test.cpp runs it.
@@ -1018,6 +1019,118 @@ ChangelogSince(const std::vector<ChangelogEntry>& entries, const std::string& in
 		newer->push_back(entry);
 	}
 	std::stable_sort(newer->begin(), newer->end(), NewerFirst(compare));
+}
+
+
+// --- repository notice -------------------------------------------------------
+//
+// <repository>/notice.txt (or notice.<lang>.txt): a short plain-text message
+// from the repository's publisher, such as "update R AppMarket before the
+// signing key changes on ...". Shown once (per distinct text) only when the
+// signed SHA256SUMS lists the file under that name with the sha256 of what
+// was downloaded, and only when it is at most kMaxNoticeSize bytes of UTF-8
+// text. A repository without one shows nothing.
+
+static const size_t kMaxNoticeSize = 4096;
+
+// The path SHA256SUMS lists the notice under; empty for a language code
+// that is not two or three lower-case letters.
+inline std::string
+NoticeListedPath(const std::string& language)
+{
+	if (language.empty())
+		return "notice.txt";
+	if (language.size() < 2 || language.size() > 3)
+		return std::string();
+	for (size_t i = 0; i < language.size(); i++) {
+		if (language[i] < 'a' || language[i] > 'z')
+			return std::string();
+	}
+	return "notice." + language + ".txt";
+}
+
+
+// Whether `text` is well-formed UTF-8 (no overlong forms, surrogates or code
+// points above U+10FFFF).
+inline bool
+IsValidUtf8(const std::string& text)
+{
+	size_t i = 0;
+	while (i < text.size()) {
+		unsigned char c = (unsigned char)text[i];
+		size_t more;
+		unsigned long cp;
+		if (c < 0x80) {
+			i++;
+			continue;
+		} else if (c >= 0xc2 && c <= 0xdf) {
+			more = 1; cp = c & 0x1f;
+		} else if (c >= 0xe0 && c <= 0xef) {
+			more = 2; cp = c & 0x0f;
+		} else if (c >= 0xf0 && c <= 0xf4) {
+			more = 3; cp = c & 0x07;
+		} else
+			return false;
+		if (i + more >= text.size())
+			return false;
+		for (size_t k = 1; k <= more; k++) {
+			unsigned char d = (unsigned char)text[i + k];
+			if ((d & 0xc0) != 0x80)
+				return false;
+			cp = (cp << 6) | (d & 0x3f);
+		}
+		if ((more == 2 && (cp < 0x800 || (cp >= 0xd800 && cp <= 0xdfff)))
+				|| (more == 3 && (cp < 0x10000 || cp > 0x10ffff)))
+			return false;
+		i += more + 1;
+	}
+	return true;
+}
+
+
+// The notice downloaded to filePath, made displayable, into *text, when
+// `sums` (a signed list) lists it as listedPath with that file's sha256;
+// *id, when given, is that sha256 (what "already shown" is remembered by).
+// Refused (false, *text empty): unlisted or different, empty, over
+// kMaxNoticeSize, not UTF-8. A byte-order mark and carriage returns are
+// dropped, other control characters but newline and tab become spaces, and
+// it is trimmed; nothing left is refused too.
+inline bool
+VerifiedNotice(const SignedSums& sums, const std::string& listedPath,
+	const std::string& filePath, std::string* text, std::string* id = NULL)
+{
+	text->erase();
+	if (id != NULL)
+		id->erase();
+	if (listedPath.empty())
+		return false;
+	std::string contents;
+	if (!ReadFile(filePath, &contents) || contents.empty()
+			|| contents.size() > kMaxNoticeSize || !IsValidUtf8(contents))
+		return false;
+	std::string hash = FileSha256(filePath);
+	if (!SumsAllow(sums, listedPath, hash))
+		return false;
+	if (contents.size() >= 3 && (unsigned char)contents[0] == 0xef
+			&& (unsigned char)contents[1] == 0xbb && (unsigned char)contents[2] == 0xbf)
+		contents.erase(0, 3);
+	std::string clean;
+	for (size_t i = 0; i < contents.size(); i++) {
+		unsigned char c = (unsigned char)contents[i];
+		if (c == '\r')
+			continue;
+		if ((c < 0x20 && c != '\n' && c != '\t') || c == 0x7f)
+			clean += ' ';
+		else
+			clean += (char)c;
+	}
+	clean = Trim(clean);
+	if (clean.empty())
+		return false;
+	*text = clean;
+	if (id != NULL)
+		*id = hash;
+	return true;
 }
 
 } // namespace safeops

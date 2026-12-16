@@ -107,6 +107,8 @@ R AppMarket construit la liste à partir du `packages.txt` de chaque dépôt (un
 
 Ce panneau affiche aussi l'icône du paquet, sa page d'accueil (la première URL de ses informations ; un clic l'ouvre dans le navigateur) et ses tailles installée et à télécharger.
 
+`notice.txt` (depuis la 1.2.6) : un court message du dépôt, au plus 4 Kio de texte UTF-8 brut, affiché une fois dans une alerte après l'actualisation de la liste (de nouveau seulement si son texte change). `notice.<langue>.txt` est utilisé à sa place dans cette langue. Comme un journal des modifications, il n'est affiché que si le `SHA256SUMS` signé le liste (sous `notice.txt` ou `notice.<langue>.txt`) avec le sha256 du fichier téléchargé ; sinon rien n'est affiché.
+
 ## Licence
 
 MIT.
