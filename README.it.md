@@ -30,7 +30,7 @@ I pacchetti installati che hanno una versione più recente in un repository sono
 
 ## Raccolte
 
-Il menu **Raccolte** installa in un colpo solo un insieme di pacchetti consigliati: **Utenti coreani** (metodo di input coreano, font coreani, R Chromium), **Sviluppatori** (git, GitHub CLI, lazygit, fzf, Go, Rust, Node.js, Python e altro) e **Tutto** (ogni app e strumento tranne i driver hardware). Le raccolte sono definite in [bundles.txt](bundles.txt); ogni pacchetto viene cercato nel repository della tua architettura e quelli che mancano vengono saltati. Le tue raccolte possono andare in `~/config/settings/RAppMarket_bundles.txt`, nello stesso formato.
+Il menu **Raccolte** installa in un colpo solo un insieme di pacchetti consigliati: **Utenti coreani** (metodo di input coreano, font coreani, R Chromium), **Sviluppatori** (git, GitHub CLI, lazygit, fzf, Go, Rust, Node.js, Python e altro) e **Tutto** (ogni app e strumento tranne i driver hardware). Le raccolte sono definite in [bundles.txt](bundles.txt); ogni pacchetto viene cercato nel repository della tua architettura; uno che vi manca va bene se è già installato, altrimenti viene preso da un altro repository configurato in pkgman, e viene saltato solo se nessuno lo ha. Le tue raccolte possono andare in `~/config/settings/RAppMarket_bundles.txt`, nello stesso formato.
 
 ## Installazione
 

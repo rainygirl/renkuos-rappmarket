@@ -30,7 +30,7 @@ Installed packages that have a newer version in a repository are marked **update
 
 ## Bundles
 
-The **Bundles** menu installs a recommended set of packages in one go: **Korean users** (Korean input method, Korean fonts, R Chromium), **Developers** (git, GitHub CLI, lazygit, fzf, Go, Rust, Node.js, Python and more) and **Everything** (every app and tool except hardware drivers). The sets are defined in [bundles.txt](bundles.txt); each package is checked against your architecture's repository, and what it does not have is skipped. Sets of your own can go in `~/config/settings/RAppMarket_bundles.txt`, in the same format.
+The **Bundles** menu installs a recommended set of packages in one go: **Korean users** (Korean input method, Korean fonts, R Chromium), **Developers** (git, GitHub CLI, lazygit, fzf, Go, Rust, Node.js, Python and more) and **Everything** (every app and tool except hardware drivers). The sets are defined in [bundles.txt](bundles.txt); each package is checked against your architecture's repository; one it does not have counts if already installed, or comes from another repository pkgman has configured, and is skipped only when none has it. Sets of your own can go in `~/config/settings/RAppMarket_bundles.txt`, in the same format.
 
 ## Install
 

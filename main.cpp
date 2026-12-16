@@ -79,6 +79,7 @@ using BPackageKit::BRepositoryCache;
 #include <set>
 #include <vector>
 
+#include "Bundles.h"
 #include "DoctorReport.h"
 #include "SafeOps.h"
 #include "Strings.h"
@@ -3316,8 +3317,9 @@ InstallThreadFunc(void* data)
 		}
 		operands << " " << ShellQuote(copy);
 	} else {
-		// Package names come only from packages.txt, a trusted source we
-		// just fetched ourselves -- but quoted anyway.
+		// Package names come from packages.txt, a trusted source we just
+		// fetched ourselves, or (a bundle's) from bundles.txt and the
+		// repository caches -- quoted either way.
 		for (int32 i = 0; i < job->names.CountStrings(); i++)
 			operands << " " << ShellQuote(job->names.StringAt(i));
 	}
@@ -3450,27 +3452,17 @@ InstallThreadFunc(void* data)
 // --- bundles --------------------------------------------------------------
 //
 // Recommended sets of packages, defined in bundles.txt (see the file for
-// its format): the copy on GitHub's main branch when it can be fetched, so
-// a set can change without a new R AppMarket, else the one this package
-// installed; plus the user's own RAppMarket_bundles.txt in the settings
-// folder, if there is one. Each set is resolved here against this
-// architecture's repository: what it lacks is skipped.
+// its format, and Bundles.h for how a set is resolved): the copy on
+// GitHub's main branch when it can be fetched, so a set can change without
+// a new R AppMarket, else the one this package installed; plus the user's
+// own RAppMarket_bundles.txt in the settings folder, if there is one. Each
+// set is resolved here against this architecture's repository; a package
+// it does not have may be one already installed or one another configured
+// repository has (python3.14, curl and the like); what none has is skipped.
 
 static const char* kBundlesURL
 	= "https://raw.githubusercontent.com/rainygirl/renkuos-rappmarket/main/bundles.txt";
 static const char* kRepoBase = "https://pkgman.rainygirl.com/";
-
-struct BundleDef {
-	BString id;
-	BString title[6];
-	BString about[6];
-	// One entry per "package" line: its alternatives, in order.
-	std::vector<BStringList> packages;
-	bool all;
-	BStringList except;
-
-	BundleDef() : all(false) {}
-};
 
 static BString
 ReadTextFile(const char* path)
@@ -3487,81 +3479,6 @@ ReadTextFile(const char* path)
 	return text;
 }
 
-static void
-SplitWords(const BString& text, BStringList* words)
-{
-	int32 i = 0;
-	while (i < text.Length()) {
-		while (i < text.Length() && isspace((unsigned char)text[i]))
-			i++;
-		int32 start = i;
-		while (i < text.Length() && !isspace((unsigned char)text[i]))
-			i++;
-		if (i > start)
-			words->Add(BString(text.String() + start, i - start));
-	}
-}
-
-static void
-ParseBundles(const BString& text, std::vector<BundleDef>* bundles)
-{
-	int32 start = 0;
-	while (start < text.Length()) {
-		int32 nl = text.FindFirst('\n', start);
-		int32 end = nl >= 0 ? nl : text.Length();
-		BString line(text.String() + start, end - start);
-		start = end + 1;
-		line.Trim();
-		if (line.Length() == 0 || line[0] == '#')
-			continue;
-
-		BString key = line;
-		BString rest;
-		int32 space = 0;
-		while (space < line.Length() && !isspace((unsigned char)line[space]))
-			space++;
-		if (space < line.Length()) {
-			key.SetTo(line.String(), space);
-			rest.SetTo(line.String() + space);
-			rest.Trim();
-		}
-
-		if (key == "bundle") {
-			bundles->push_back(BundleDef());
-			bundles->back().id = rest;
-			continue;
-		}
-		if (bundles->empty())
-			continue;
-		BundleDef& bundle = bundles->back();
-
-		if (key == "package") {
-			BStringList alternatives;
-			SplitWords(rest, &alternatives);
-			if (alternatives.CountStrings() > 0)
-				bundle.packages.push_back(alternatives);
-		} else if (key == "all")
-			bundle.all = true;
-		else if (key == "except")
-			SplitWords(rest, &bundle.except);
-		else if (key.FindFirst("title") == 0 || key.FindFirst("about") == 0) {
-			BString* field = key.FindFirst("title") == 0 ? bundle.title : bundle.about;
-			if (key.Length() == 5)
-				field[0] = rest;
-			for (int l = 1; l < 6; l++) {
-				BString localized(key.String(), 5);
-				localized << "." << kLanguageCodes[l];
-				if (key == localized)
-					field[l] = rest;
-			}
-		}
-	}
-}
-
-// The package lists bundles are resolved against: "" = this
-// architecture's repository, "webpositive" = <arch>-webpositive, ...
-typedef std::map<BString, BStringList> RepoListMap;
-
 static BString
 RepoURLForFamily(const BString& family)
 {
@@ -3573,99 +3490,71 @@ RepoURLForFamily(const BString& family)
 }
 
 static void
-SplitLines(const BString& text, BStringList* lines)
+SplitListLines(const BString& text, bundles::Names* lines)
 {
-	int32 start = 0;
-	while (start < text.Length()) {
-		int32 nl = text.FindFirst('\n', start);
-		int32 end = nl >= 0 ? nl : text.Length();
-		BString line(text.String() + start, end - start);
-		line.Trim();
-		if (line.Length() > 0)
-			lines->Add(line);
-		start = end + 1;
+	std::vector<std::string> all;
+	safeops::SplitLines(text.String(), &all);
+	for (size_t i = 0; i < all.size(); i++) {
+		std::string line = safeops::Trim(all[i]);
+		if (!line.empty())
+			lines->push_back(line);
 	}
 }
 
 static bool
-IsX86Gcc2()
+CollectRepositoryName(void* context, const BPackageInfo& info)
 {
-	return strcmp(PackageArch(), "x86_gcc2") == 0;
+	((std::set<std::string>*)context)->insert(info.Name().String());
+	return true;
 }
 
-// The name `wanted` has in `list` on this architecture: <name>_x86 before
-// <name> on x86_gcc2. Empty when neither is there.
-static BString
-PickAvailable(const BString& wanted, const BStringList& list)
-{
-	if (IsX86Gcc2() && wanted.FindLast("_x86") != wanted.Length() - 4) {
-		BString x86(wanted);
-		x86 << "_x86";
-		if (list.HasString(x86))
-			return x86;
+// What LoadBundles resolves bundles against: the RENKU Apps package lists
+// (fetched as needed), the installed packages and every configured
+// repository's local cache (read once, when first needed; empty on R1
+// Beta 4, whose libpackage cannot list a cache: there a package only our
+// repository has is all a bundle offers, as before).
+class BundleSources : public bundles::Sources {
+public:
+	BundleSources(const BString& mainList)
+		:
+		fCachesRead(false)
+	{
+		SplitListLines(mainList, &fLists[std::string()]);
 	}
-	return list.HasString(wanted) ? wanted : BString();
-}
 
-static void
-AddUnique(BStringList* list, const BString& value)
-{
-	if (!list->HasString(value))
-		list->Add(value);
-}
+	virtual const bundles::Names& List(const std::string& family)
+	{
+		std::map<std::string, bundles::Names>::iterator found = fLists.find(family);
+		if (found != fLists.end())
+			return found->second;
+		BString url = RepoURLForFamily(family.c_str());
+		url << "/packages.txt";
+		BString cmd("curl -fsS ");
+		cmd << ShellQuote(url) << " 2>/dev/null";
+		bundles::Names& list = fLists[family];
+		SplitListLines(RunCaptured(cmd.String()), &list);
+		return list;
+	}
 
-// Resolves `bundle` against the repositories' package lists (fetched into
-// `lists` as needed) into the package names to install and the
-// repositories they need.
-static void
-ResolveBundle(const BundleDef& bundle, RepoListMap* lists, BStringList* packages,
-	BStringList* repos)
-{
-	for (size_t i = 0; i < bundle.packages.size(); i++) {
-		const BStringList& alternatives = bundle.packages[i];
-		for (int32 a = 0; a < alternatives.CountStrings(); a++) {
-			BString name(alternatives.StringAt(a));
-			BString family;
-			int32 at = name.FindFirst('@');
-			if (at >= 0) {
-				family.SetTo(name.String() + at + 1);
-				name.Truncate(at);
-			}
-			if (lists->find(family) == lists->end()) {
-				BString cmd("curl -fsS '");
-				cmd << RepoURLForFamily(family) << "/packages.txt' 2>/dev/null";
-				SplitLines(RunCaptured(cmd.String()), &(*lists)[family]);
-			}
-			BString picked = PickAvailable(name, (*lists)[family]);
-			if (picked.Length() == 0)
-				continue;
-			AddUnique(packages, picked);
-			if (family.Length() > 0)
-				AddUnique(repos, RepoURLForFamily(family));
-			break;
+	virtual bool IsInstalled(const std::string& name)
+	{
+		return IsPackageInstalled(name.c_str());
+	}
+
+	virtual bool IsInAnyRepository(const std::string& name)
+	{
+		if (!fCachesRead) {
+			ForEachRepositoryPackage(CollectRepositoryName, &fRepositoryNames);
+			fCachesRead = true;
 		}
+		return fRepositoryNames.find(name) != fRepositoryNames.end();
 	}
 
-	if (bundle.all) {
-		const BStringList& list = (*lists)[BString()];
-		for (int32 i = 0; i < list.CountStrings(); i++) {
-			const BString& name = list.StringAt(i);
-			BString base(name);
-			if (base.FindLast("_x86") == base.Length() - 4 && base.Length() > 4)
-				base.Truncate(base.Length() - 4);
-			if (bundle.except.HasString(name) || bundle.except.HasString(base))
-				continue;
-			// x86_gcc2 lists some apps twice (gcc2 and _x86 builds).
-			if (base == name && IsX86Gcc2()) {
-				BString x86(name);
-				x86 << "_x86";
-				if (list.HasString(x86))
-					continue;
-			}
-			AddUnique(packages, name);
-		}
-	}
-}
+private:
+	std::map<std::string, bundles::Names> fLists;
+	bool fCachesRead;
+	std::set<std::string> fRepositoryNames;
+};
 
 // Adds a "bundle" message per bundle that has anything for this
 // architecture: "title", "about" (in the UI language), "package" and
@@ -3689,28 +3578,28 @@ LoadBundles(const BString& mainList, BMessage* reply)
 		text << "\n" << ReadTextFile(userPath.Path());
 	}
 
-	std::vector<BundleDef> bundles;
-	ParseBundles(text, &bundles);
+	std::vector<bundles::Def> defs;
+	bundles::Parse(text.String(), kLanguageCodes, 6, &defs);
 
-	RepoListMap lists;
-	SplitLines(mainList, &lists[BString()]);
+	BundleSources sources(mainList);
+	bool x86Gcc2 = strcmp(PackageArch(), "x86_gcc2") == 0;
 	int language = LanguageIndex();
-	for (size_t i = 0; i < bundles.size(); i++) {
-		BStringList packages, repos;
-		ResolveBundle(bundles[i], &lists, &packages, &repos);
-		if (packages.CountStrings() == 0)
+	for (size_t i = 0; i < defs.size(); i++) {
+		bundles::Names packages, families;
+		bundles::Resolve(defs[i], x86Gcc2, &sources, &packages, &families);
+		if (packages.empty())
 			continue;
-		const BundleDef& def = bundles[i];
+		const bundles::Def& def = defs[i];
 		BMessage bundle;
-		bundle.AddString("id", def.id);
-		bundle.AddString("title", def.title[language].Length() > 0
-			? def.title[language] : (def.title[0].Length() > 0 ? def.title[0] : def.id));
-		bundle.AddString("about", def.about[language].Length() > 0
-			? def.about[language] : def.about[0]);
-		for (int32 p = 0; p < packages.CountStrings(); p++)
-			bundle.AddString("package", packages.StringAt(p));
-		for (int32 r = 0; r < repos.CountStrings(); r++)
-			bundle.AddString("repo", repos.StringAt(r));
+		bundle.AddString("id", def.id.c_str());
+		bundle.AddString("title", (!def.title[language].empty()
+			? def.title[language] : (!def.title[0].empty() ? def.title[0] : def.id)).c_str());
+		bundle.AddString("about", (!def.about[language].empty()
+			? def.about[language] : def.about[0]).c_str());
+		for (size_t p = 0; p < packages.size(); p++)
+			bundle.AddString("package", packages[p].c_str());
+		for (size_t r = 0; r < families.size(); r++)
+			bundle.AddString("repo", RepoURLForFamily(families[r].c_str()));
 		reply->AddMessage("bundle", &bundle);
 	}
 }

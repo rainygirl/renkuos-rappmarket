@@ -7,7 +7,10 @@
 # Needs curl and an openssl that does Ed25519 (OpenSSL 3 or later).
 #
 # First, offline: tests/doctor_test.cpp (DoctorReport.h, the System check
-# window's reading of renku-doctor's output) against tests/fixtures/doctor/.
+# window's reading of renku-doctor's output) against tests/fixtures/doctor/,
+# tests/bundles_test.cpp (Bundles.h, how the app resolves bundles.txt) and
+# tests/install_bundles_test.sh (install.sh's --bundle, with a stand-in
+# pkgman).
 set -e
 REPO="${1:-arm64}"
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
@@ -17,6 +20,10 @@ trap 'rm -rf "$W"' EXIT
 
 c++ -std=c++98 -Wall -Wextra -o "$W/doctor_test" "$HERE/tests/doctor_test.cpp"
 "$W/doctor_test" "$HERE/tests/fixtures/doctor"
+
+c++ -std=c++98 -Wall -Wextra -o "$W/bundles_test" "$HERE/tests/bundles_test.cpp"
+"$W/bundles_test" "$HERE/bundles.txt"
+sh "$HERE/tests/install_bundles_test.sh"
 
 mkdir "$W/files"
 curl -fsS -o "$W/files/SHA256SUMS" "$BASE/SHA256SUMS"

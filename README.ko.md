@@ -30,7 +30,7 @@ R AppMarket은 Terminal에 `pkgman` 명령을 직접 치지 않고도, 창 하�
 
 ## 추천 묶음
 
-**추천 묶음** 메뉴로 추천 패키지 묶음을 한 번에 설치할 수 있습니다: **한국어 사용자**(한글 입력기, 한글 글꼴, R Chromium), **개발자**(git, GitHub CLI, lazygit, fzf, Go, Rust, Node.js, Python 등), **전부**(하드웨어 드라이버를 뺀 모든 앱과 도구). 묶음은 [bundles.txt](bundles.txt)에 정의되어 있고, 패키지마다 내 아키텍처의 저장소에 있는지 확인해 없는 것은 건너뜁니다. 나만의 묶음은 같은 형식으로 `~/config/settings/RAppMarket_bundles.txt`에 적으면 됩니다.
+**추천 묶음** 메뉴로 추천 패키지 묶음을 한 번에 설치할 수 있습니다: **한국어 사용자**(한글 입력기, 한글 글꼴, R Chromium), **개발자**(git, GitHub CLI, lazygit, fzf, Go, Rust, Node.js, Python 등), **전부**(하드웨어 드라이버를 뺀 모든 앱과 도구). 묶음은 [bundles.txt](bundles.txt)에 정의되어 있고, 패키지마다 내 아키텍처의 저장소에 있는지 확인하고, 없는 것은 이미 설치되어 있으면 그대로 두고 아니면 pkgman에 등록된 다른 저장소에서 가져오며, 어디에도 없을 때만 건너뜁니다. 나만의 묶음은 같은 형식으로 `~/config/settings/RAppMarket_bundles.txt`에 적으면 됩니다.
 
 ## 설치
 

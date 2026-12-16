@@ -30,7 +30,7 @@ R AppMarketを使うと、Terminalで`pkgman`コマンドを打たなくても�
 
 ## おすすめセット
 
-**おすすめセット** メニューから、おすすめのパッケージをまとめてインストールできます: **韓国語ユーザー** (韓国語入力メソッド、韓国語フォント、R Chromium)、**開発者** (git、GitHub CLI、lazygit、fzf、Go、Rust、Node.js、Python など)、**すべて** (ハードウェアドライバーを除くすべてのアプリとツール)。セットは [bundles.txt](bundles.txt) で定義されていて、各パッケージがお使いのアーキテクチャのリポジトリにあるか確認し、ないものは飛ばします。自分用のセットは同じ形式で `~/config/settings/RAppMarket_bundles.txt` に書けます。
+**おすすめセット** メニューから、おすすめのパッケージをまとめてインストールできます: **韓国語ユーザー** (韓国語入力メソッド、韓国語フォント、R Chromium)、**開発者** (git、GitHub CLI、lazygit、fzf、Go、Rust、Node.js、Python など)、**すべて** (ハードウェアドライバーを除くすべてのアプリとツール)。セットは [bundles.txt](bundles.txt) で定義されていて、各パッケージがお使いのアーキテクチャのリポジトリにあるか確認し、ないものはインストール済みならそのまま、そうでなければ pkgman に登録された他のリポジトリから入れ、どこにもないときだけ飛ばします。自分用のセットは同じ形式で `~/config/settings/RAppMarket_bundles.txt` に書けます。
 
 ## インストール
 

@@ -30,7 +30,7 @@ Los paquetes instalados que tienen una versión más reciente en un repositorio 
 
 ## Selecciones
 
-El menú **Selecciones** instala de una vez un conjunto de paquetes recomendados: **Usuarios coreanos** (método de entrada coreano, fuentes coreanas, R Chromium), **Desarrolladores** (git, GitHub CLI, lazygit, fzf, Go, Rust, Node.js, Python y más) y **Todo** (todas las aplicaciones y herramientas excepto los controladores de hardware). Las selecciones se definen en [bundles.txt](bundles.txt); cada paquete se busca en el repositorio de tu arquitectura y lo que falta se omite. Tus propias selecciones pueden ir en `~/config/settings/RAppMarket_bundles.txt`, con el mismo formato.
+El menú **Selecciones** instala de una vez un conjunto de paquetes recomendados: **Usuarios coreanos** (método de entrada coreano, fuentes coreanas, R Chromium), **Desarrolladores** (git, GitHub CLI, lazygit, fzf, Go, Rust, Node.js, Python y más) y **Todo** (todas las aplicaciones y herramientas excepto los controladores de hardware). Las selecciones se definen en [bundles.txt](bundles.txt); cada paquete se busca en el repositorio de tu arquitectura; uno que falte vale si ya está instalado, si no se toma de otro repositorio configurado en pkgman, y solo se omite si ninguno lo tiene. Tus propias selecciones pueden ir en `~/config/settings/RAppMarket_bundles.txt`, con el mismo formato.
 
 ## Instalación
 

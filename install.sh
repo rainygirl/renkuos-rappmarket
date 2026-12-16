@@ -166,11 +166,16 @@ http_get() {
 # --- bundles --------------------------------------------------------------------
 # bundles.txt (see the file): this checkout's copy when the script is run
 # from one, else GitHub's, else the one R AppMarket installed. Each package
-# is resolved against this architecture's packages.txt; what it lacks is
-# skipped.
+# is resolved against this architecture's packages.txt. A line it has none
+# of is satisfied by a package already installed, else installed by name
+# from whichever configured repository has it (BUNDLE_ANY), except for the
+# bundle's renku-only names; what no repository has is reported at the end.
 BUNDLES_TEXT=
 BUNDLE_PKGS=
 BUNDLE_REPOS=
+# Lines to look for elsewhere: "|"-separated, each its candidates in order.
+BUNDLE_ANY=
+BUNDLE_HAVE=
 MAIN_LIST=
 WP_LIST=
 
@@ -207,8 +212,25 @@ EOT
 	printf '%s' "$list"
 }
 
+# The names $1 may have here: on x86_gcc2 <name>_x86 before <name>.
+candidates() {
+	if [ "$ARCH" = x86_gcc2 ]; then
+		case "$1" in *_x86) printf '%s' "$1" ;; *) printf '%s %s' "${1}_x86" "$1" ;; esac
+	else
+		printf '%s' "$1"
+	fi
+}
+
+is_installed() {
+	for f in /boot/system/packages/"$1"-*; do
+		[ -e "$f" ] && return 0
+	done
+	return 1
+}
+
 # Picks the first of the alternatives ($@) the repository has, on x86_gcc2
-# <name>_x86 before <name>, and adds it to BUNDLE_PKGS.
+# <name>_x86 before <name>, and adds it to BUNDLE_PKGS. When it has none,
+# the line goes to $pending, for elsewhere_package.
 pick_package() {
 	for alt in "$@"; do
 		name="${alt%@*}"; family=
@@ -220,11 +242,7 @@ pick_package() {
 			[ -n "$WP_LIST" ] || WP_LIST=$(repo_list "$ARCH-webpositive")
 			list="$WP_LIST"
 		fi
-		cands="$name"
-		if [ "$ARCH" = x86_gcc2 ]; then
-			case "$name" in *_x86) ;; *) cands="${name}_x86 $name" ;; esac
-		fi
-		for c in $cands; do
+		for c in $(candidates "$name"); do
 			case "$list" in
 				*" $c "*)
 					case " $BUNDLE_PKGS " in *" $c "*) ;; *) BUNDLE_PKGS="$BUNDLE_PKGS $c" ;; esac
@@ -238,13 +256,37 @@ pick_package() {
 			esac
 		done
 	done
+	pending="$pending|$*"
 	return 0
+}
+
+# A line ($@) the repository has none of: its plain names, not renku-only
+# ($renku_only), installed (BUNDLE_HAVE) or else to look for in every
+# configured repository (BUNDLE_ANY).
+elsewhere_package() {
+	cands=
+	for alt in "$@"; do
+		case "$alt" in *@*) continue ;; esac
+		case "$renku_only" in *" $alt "*) continue ;; esac
+		for c in $(candidates "$alt"); do
+			case " $cands " in *" $c "*) ;; *) cands="$cands $c" ;; esac
+		done
+	done
+	cands="${cands# }"
+	[ -n "$cands" ] || return 0
+	for c in $cands; do
+		if is_installed "$c"; then
+			case " $BUNDLE_HAVE " in *" $c "*) ;; *) BUNDLE_HAVE="$BUNDLE_HAVE $c" ;; esac
+			return 0
+		fi
+	done
+	case "|$BUNDLE_ANY|" in *"|$cands|"*) ;; *) BUNDLE_ANY="$BUNDLE_ANY|$cands" ;; esac
 }
 
 # Adds bundle $1's packages to BUNDLE_PKGS (and the repositories they need
 # to BUNDLE_REPOS). False when there is no such bundle.
 resolve_bundle() {
-	want="$1"; cur=; found=; all=; except=" "
+	want="$1"; cur=; found=; all=; except=" "; renku_only=" "; pending=
 	[ -n "$MAIN_LIST" ] || MAIN_LIST=$(repo_list "$ARCH")
 	while IFS= read -r line; do
 		set -f
@@ -261,11 +303,23 @@ resolve_bundle() {
 			package) shift; pick_package "$@" ;;
 			all) all=1 ;;
 			except) shift; except="$except$* " ;;
+			renku-only) shift; renku_only="$renku_only$* " ;;
 		esac
 	done <<EOT
 $BUNDLES_TEXT
 EOT
 	[ -n "$found" ] || return 1
+	rest="$pending"
+	while [ -n "$rest" ]; do
+		rest="${rest#|}"
+		line="${rest%%|*}"
+		case "$rest" in *"|"*) rest="${rest#*|}"; rest="|$rest" ;; *) rest= ;; esac
+		set -f
+		# shellcheck disable=SC2086
+		set -- $line
+		set +f
+		elsewhere_package "$@"
+	done
 	if [ -n "$all" ]; then
 		for p in $MAIN_LIST; do
 			base="${p%_x86}"
@@ -289,9 +343,13 @@ if [ -n "$LIST_BUNDLES" ]; then
 $BUNDLES_TEXT
 EOT
 	for id in $ids; do
-		BUNDLE_PKGS=; BUNDLE_REPOS=
+		BUNDLE_PKGS=; BUNDLE_REPOS=; BUNDLE_ANY=; BUNDLE_HAVE=
 		resolve_bundle "$id"
-		printf '%s:%s\n' "$id" "${BUNDLE_PKGS:- (nothing for $ARCH)}"
+		any=
+		[ -n "$BUNDLE_ANY" ] && any=$(printf '%s\n' "$BUNDLE_ANY" | tr '|' '\n' \
+			| while read -r c rest; do [ -n "$c" ] && printf ' %s' "$c"; done)
+		printf '%s:%s%s%s\n' "$id" "${BUNDLE_PKGS:- (nothing for $ARCH)}" \
+			"${BUNDLE_HAVE:+ (installed:$BUNDLE_HAVE)}" "${any:+ (other repositories:$any)}"
 	done
 	exit 0
 fi
@@ -301,8 +359,9 @@ if [ -n "$BUNDLES" ]; then
 	for b in $BUNDLES; do
 		resolve_bundle "$b" || die "no bundle named $b (try --list-bundles)"
 	done
-	[ -n "$BUNDLE_PKGS" ] || die "nothing in$BUNDLES for $ARCH"
+	[ -n "$BUNDLE_PKGS$BUNDLE_ANY$BUNDLE_HAVE" ] || die "nothing in$BUNDLES for $ARCH"
 	info "bundle$BUNDLES:$BUNDLE_PKGS"
+	[ -n "$BUNDLE_HAVE" ] && info "already installed:$BUNDLE_HAVE"
 	case " $BUNDLE_REPOS " in *" webpositive "*) WITH_WEBPOSITIVE=1 ;; esac
 fi
 
@@ -385,6 +444,34 @@ if [ -n "$BUNDLE_PKGS" ]; then
 		done
 	fi
 fi
+# A bundle's packages from any repository: one at a time, the first of each
+# line's candidates any repository has; a line none has is only noted, as a
+# package our repository lacks always was. pkgman -y confirms the changes
+# but solves no problems, so a vendor change still stops it (a failure).
+unavailable=
+rest="$BUNDLE_ANY"
+while [ -n "$rest" ]; do
+	rest="${rest#|}"
+	line="${rest%%|*}"
+	case "$rest" in *"|"*) rest="${rest#*|}"; rest="|$rest" ;; *) rest= ;; esac
+	ok=; nomatch=1
+	for name in $line; do
+		info "installing $name (from any repository)"
+		out=$(pkgman install -y "$name" < /dev/null 2>&1) && ok=1
+		[ -n "$out" ] && printf '%s\n' "$out"
+		[ -n "$ok" ] && { installed="$installed $name"; break; }
+		case "$out" in
+			*"Failed to find a match"*) ;;
+			*) nomatch= ;;
+		esac
+	done
+	[ -n "$ok" ] && continue
+	if [ -n "$nomatch" ]; then
+		unavailable="$unavailable ${line%% *}"
+	else
+		failed="$failed ${line%% *}"
+	fi
+done
 for p in $PACKAGES; do
 	if [ "$ARCH" = x86_gcc2 ]; then
 		case "$p" in
@@ -406,6 +493,7 @@ done
 
 drop_temp_repo
 [ -n "$installed" ] && info "installed:$installed"
+[ -n "$unavailable" ] && warn "no configured repository has:$unavailable (left out)"
 if [ -n "$failed" ]; then
 	die "could not install:$failed (check the name with: pkgman search <name>)"
 fi

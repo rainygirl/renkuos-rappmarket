@@ -2,8 +2,10 @@
 #
 # Read by R AppMarket (Bundles menu) and by install.sh (--bundle <id>). One
 # file for every architecture: each package is checked against the
-# repository of the machine it is installed on, and what that architecture
-# does not have is skipped.
+# repository of the machine it is installed on. A package that repository
+# does not have is satisfied by one already installed, or taken from any
+# other repository pkgman has configured (python3.14, curl and the like);
+# what none of them has is skipped.
 #
 #   bundle <id>                  starts a bundle; <id> is what install.sh takes
 #   title <text>                 English name
@@ -15,10 +17,18 @@
 #                                (alternatives, e.g. golang_bin golang)
 #   all                          every package of the architecture's repository
 #   except <name> ...            left out of "all"
+#   renku-only <name> ...        never taken from another repository, nor
+#                                satisfied by an installed package of that
+#                                name: another program has it there
 #
 # On 32-bit x86 (x86_gcc2) <name>_x86 is tried before <name>. A name ending
 # in @webpositive comes from the <arch>-webpositive repository, which is
-# registered when the bundle needs it.
+# registered when the bundle needs it; it is never looked for elsewhere.
+# The repository's own alternatives come first: only when it has none of a
+# line's names are the others looked for, installed ones first.
+#
+# Our Go Hugo is gohugo_x86 on x86_gcc2 (HaikuPorts' hugo_x86 is the Hugo
+# interactive fiction system) and hugo on arm64 and x86_64.
 
 bundle korean
 title Korean users
@@ -59,7 +69,8 @@ package golang_bin golang
 package rust_bin
 package nodejs_bin
 package python3.14
-package hugo
+package gohugo hugo
+renku-only gohugo hugo
 package caddy
 package htop
 package fastfetch

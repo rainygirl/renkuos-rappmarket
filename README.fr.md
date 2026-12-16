@@ -30,7 +30,7 @@ Les paquets installés dont un dépôt propose une version plus récente sont ma
 
 ## Sélections
 
-Le menu **Sélections** installe d'un coup un ensemble de paquets recommandés : **Utilisateurs coréens** (méthode de saisie coréenne, polices coréennes, R Chromium), **Développeurs** (git, GitHub CLI, lazygit, fzf, Go, Rust, Node.js, Python, etc.) et **Tout** (toutes les applications et tous les outils sauf les pilotes matériels). Les sélections sont définies dans [bundles.txt](bundles.txt) ; chaque paquet est cherché dans le dépôt de votre architecture, et ceux qui y manquent sont ignorés. Vos propres sélections peuvent aller dans `~/config/settings/RAppMarket_bundles.txt`, au même format.
+Le menu **Sélections** installe d'un coup un ensemble de paquets recommandés : **Utilisateurs coréens** (méthode de saisie coréenne, polices coréennes, R Chromium), **Développeurs** (git, GitHub CLI, lazygit, fzf, Go, Rust, Node.js, Python, etc.) et **Tout** (toutes les applications et tous les outils sauf les pilotes matériels). Les sélections sont définies dans [bundles.txt](bundles.txt) ; chaque paquet est cherché dans le dépôt de votre architecture ; un paquet qui y manque convient s'il est déjà installé, sinon il est pris dans un autre dépôt configuré dans pkgman, et il n'est ignoré que si aucun ne l'a. Vos propres sélections peuvent aller dans `~/config/settings/RAppMarket_bundles.txt`, au même format.
 
 ## Installation
 
