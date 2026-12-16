@@ -1,0 +1,16 @@
+renku-doctor: renku, R1~beta6+development hrev60072+1468+dirty
+OK    /boot/system: 8 activated packages present (not parsed: --quick)
+OK    /boot/home/config: 1 activated packages present (not parsed: --quick)
+SKIP  dependency check (--quick)
+OK    boot loader package active: haiku_loader-renkulogo.hpkg
+OK    system package activated
+WARN  pkgman update never upgrades rdepartures_x86 1.0.0-12 (vendor "rainygirl"): Haiku Apps has 1.1.0-1 from vendor "RENKU", and updates do not change vendors
+      -> update it in R AppMarket if it lists it (its Update button installs the repository's signed file), or download rdepartures_x86-1.1.0-1-x86_gcc2.hpkg from Haiku Apps and run: pkgman install <that file>
+WARN  pkgman update never upgrades rfoo 1.0~beta1-1 (vendor "rainygirl"): Haiku Apps has 1.0-1 from vendor "RENKU", and updates do not change vendors
+      -> update it in R AppMarket if it lists it (its Update button installs the repository's signed file), or download rfoo-1.0-1-any.hpkg from Haiku Apps and run: pkgman install <that file>
+WARN  pkgman update never upgrades haikuwebkit_x86 1.9.19-22 (vendor "Haiku Project"): WebPositive HW video x86_gcc2 has 1.9.19-29 from vendor "RENKU", and updates do not change vendors
+      -> update it in R AppMarket if it lists it (its Update button installs the repository's signed file), or download haikuwebkit_x86-1.9.19-29-x86_gcc2.hpkg from WebPositive HW video x86_gcc2 and run: pkgman install <that file>
+OK    free space on /boot: 176.1 GiB
+OK    load average 0.10 0.20 0.30 (1 CPU(s))
+OK    the system clock advances (500 loop rounds: 208 ms; sleep not timed: --quick)
+--- 0 FAIL, 3 WARN

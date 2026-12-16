@@ -12,6 +12,9 @@
 //   sandbox-fix.txt                 --quick --fix --yes: everything moved
 //   sandbox-fix-partial.txt         --fix --yes with a fresh transaction
 //   sandbox-fix-notty.txt           --fix without a terminal or --yes
+//   sandbox-vendor.txt              --quick with RENKU_DOCTOR_REPO_FIXTURES:
+//                                   three packages pkgman update never
+//                                   upgrades (newer version, other vendor)
 //
 //   doctor_test <fixtures dir>
 #include "../DoctorReport.h"
@@ -227,6 +230,30 @@ TestSandboxFix()
 
 
 static void
+TestSandboxVendor()
+{
+	Report r;
+	if (!Load("sandbox-vendor.txt", &r))
+		return;
+	Check(r.finished && r.fails == 0 && r.warns == 3, "vendor: summary 0 FAIL, 3 WARN");
+	Check(CountSeverity(r, kWarn) == 3, "vendor: three WARN lines");
+	Check(r.other.empty(), "vendor: every line understood");
+	const Item* stuck = Find(r, "pkgman update never upgrades rdepartures_x86 1.0.0-12");
+	Check(stuck != NULL && stuck->severity == kWarn, "vendor: the held-back package");
+	Check(stuck != NULL && stuck->keepKey.empty() && stuck->fix == kFixNone,
+		"vendor: no keep key, nothing for --fix");
+	Check(stuck != NULL && stuck->hints.size() == 1
+		&& stuck->hints[0].find("update it in R AppMarket") != std::string::npos
+		&& stuck->hints[0].find("rdepartures_x86-1.1.0-1-x86_gcc2.hpkg") != std::string::npos,
+		"vendor: its hint names R AppMarket and the file");
+	Check(Find(r, "rpainter_x86") == NULL, "vendor: same version, other vendor: not reported");
+	std::vector<size_t> fix;
+	FixCandidates(r, &fix);
+	Check(fix.empty(), "vendor: nothing for --fix");
+}
+
+
+static void
 TestLines()
 {
 	Report r;
@@ -287,6 +314,7 @@ main(int argc, char** argv)
 	TestSandboxCheck();
 	TestSandboxKept();
 	TestSandboxFix();
+	TestSandboxVendor();
 	TestLines();
 	TestKeepList();
 	printf("%s: %d failure(s)\n", sFailures == 0 ? "PASS" : "FAIL", sFailures);

@@ -28,9 +28,11 @@
 #             and without --yes, --fix moves nothing.
 #
 # Without --fix it changes nothing, except its own note of when it first saw
-# each Debugger and crashed team (~/config/settings/renku-doctor/debugger-seen). Each finding is printed as OK, WARN or
-# FAIL, with what to do about it. Exit status (of the checks, before any
-# move): 0 all OK, 1 warnings only, 2 any FAIL.
+# each Debugger and crashed team (~/config/settings/renku-doctor/debugger-seen)
+# and, in ~/config/cache/renku-doctor/, its digest of each repository's
+# package list and the vendors of installed packages it read. Each finding
+# is printed as OK, WARN or FAIL, with what to do about it. Exit status (of
+# the checks, before any move): 0 all OK, 1 warnings only, 2 any FAIL.
 #
 # Paths listed in ~/config/settings/renku-doctor/keep (one per line, "#"
 # comments, "~/" allowed) are intentional: a shadow or leftover there is
@@ -49,6 +51,11 @@
 #     the same path -- a test driver left there keeps running after the
 #     package that fixed it is installed;
 #   - the boot loader package, free space, and this boot's own verdict;
+#   - installed packages `pkgman update` never upgrades: a repository has a
+#     newer version from another vendor (older RenkuOS builds were made as
+#     "rainygirl" or "Haiku Project", the repository's are "RENKU"), and
+#     libsolv does not change vendors on an update -- pkgman says "Nothing to
+#     do". Same version, other vendor: nothing to do, not reported;
 #   - crashed teams debug_server holds waiting for an answer (its alert can
 #     hide behind a full-screen app), a Debugger left running for more than
 #     RENKU_DOCTOR_DEBUGGER_MINUTES (default 10) between two runs, and crash
@@ -75,12 +82,15 @@
 # RENKU_DOCTOR_CPUS stands in for the number of CPUs, RENKU_DOCTOR_USB_FIXTURES
 # for a directory whose file listusb-v holds `listusb -v` output, and
 # RENKU_DOCTOR_CLOCK_FIXTURES for a file of `date +%s%N` readings, one used
-# per reading (tests).
+# per reading (tests). RENKU_DOCTOR_REPO_FIXTURES names a directory of
+# `package_repo list -v` and `package list -i` outputs used instead of the
+# repository caches and installed files (tests; see step 5b).
 #
 # Only the shell and Haiku's `package`/`listimage`/`df` are required (--fix
 # also uses mkdir, mv, date and ps; the Wi-Fi part ifconfig, route and
 # listdev, and grep when there is one; the system part uptime, sysinfo, date,
-# sleep and listusb, and grep -P for the USB id lookup); minimal images have
+# sleep and listusb, and grep -P for the USB id lookup; the vendor check
+# package_repo and grep, and awk when there is one); minimal images have
 # no sed, awk or curl.
 
 QUICK=no; REPOS=no; NET=no; FIX=no; YES=no
@@ -538,6 +548,246 @@ esac
 have_haiku=no
 while IFS= read -r f; do case "$f" in haiku-*|haiku_x86-*) have_haiku=yes ;; esac; done < "$T/active"
 [ "$have_haiku" = yes ] && ok "system package activated" || fail "no haiku system package in the activated list"
+
+# 5b. packages `pkgman update` never upgrades: the repository's newer version
+# comes from another vendor. libsolv does not change a package's vendor on an
+# update, so pkgman says "Nothing to do" while e.g. rdepartures_x86 1.0.0-12
+# (vendor "rainygirl") sits under 1.1.0-1 (vendor "RENKU") in the repository
+# (2026-12-16; older RenkuOS builds said "rainygirl" or "Haiku Project").
+# Installing the repository's file itself replaces it.
+# The repository caches are read with `package_repo list -v` (no network);
+# HaikuPorts' takes seconds on an Atom, so each one's name/version/vendor
+# list is kept in $RIDX_DIR until the cache changes. Only installed packages
+# a repository has a newer version of are read with `package list -i`, for
+# their vendor, kept in $IVCACHE for the next run (60 on the VAIO P; that
+# took 8 seconds). Uses bash's ${var//...} (Haiku's sh is bash).
+# RENKU_DOCTOR_REPO_FIXTURES names a directory standing in for both (tests):
+# files repo-<repository> hold `package_repo list -v` output, files
+# info-<package file name> `package list -i` output.
+REPOFIX=${RENKU_DOCTOR_REPO_FIXTURES:-}
+REPODIR=$SYSTEM/cache/package-repositories
+RIDX_DIR=$HOME_CONFIG/cache/renku-doctor/repositories
+IVCACHE=$HOME_CONFIG/cache/renku-doctor/installed-vendors
+[ -n "$REPOFIX" ] && IVCACHE=
+TAB='	'
+
+# Haiku's version order (BPackageVersion): the version by natural order
+# (digit runs compared as numbers), a ~pre-release before the release, then
+# the revision: vcmp sets VC to -1, 0 or 1, as ncmp (natural order alone)
+# sets NC.
+ncmp() {	# a b
+	na=$1; nb=$2
+	while :; do
+		if [ -z "$na" ] || [ -z "$nb" ]; then
+			if [ -n "$na" ]; then NC=1; elif [ -n "$nb" ]; then NC=-1; else NC=0; fi
+			return
+		fi
+		case "$na" in [0-9]*) ca=${na%%[!0-9]*} ;; *) ca=${na%%[0-9]*} ;; esac
+		case "$nb" in [0-9]*) cb=${nb%%[!0-9]*} ;; *) cb=${nb%%[0-9]*} ;; esac
+		na=${na#"$ca"}; nb=${nb#"$cb"}
+		case "$ca$cb" in
+			*[!0-9]*) ;;
+			*)	while case "$ca" in 0?*) true ;; *) false ;; esac; do ca=${ca#0}; done
+				while case "$cb" in 0?*) true ;; *) false ;; esac; do cb=${cb#0}; done
+				if [ ${#ca} -ne ${#cb} ]; then
+					[ ${#ca} -lt ${#cb} ] && NC=-1 || NC=1
+					return
+				fi ;;
+		esac
+		[ "$ca" = "$cb" ] && continue
+		[ "$ca" \< "$cb" ] && NC=-1 || NC=1
+		return
+	done
+}
+vcmp() {	# version-revision version-revision; sets VC
+	va=$1; vb=$2; ra=0; rb=0
+	case "$va" in *-*) ra=${va##*-}; va=${va%-*} ;; esac
+	case "$vb" in *-*) rb=${vb##*-}; vb=${vb%-*} ;; esac
+	pa=; pb=
+	case "$va" in *~*) pa=${va#*~}; va=${va%%~*} ;; esac
+	case "$vb" in *~*) pb=${vb#*~}; vb=${vb%%~*} ;; esac
+	ncmp "$va" "$vb"; VC=$NC
+	[ $VC -ne 0 ] && return
+	if [ -n "$pa" ] && [ -z "$pb" ]; then VC=-1; return; fi
+	if [ -z "$pa" ] && [ -n "$pb" ]; then VC=1; return; fi
+	ncmp "$pa" "$pb"; VC=$NC
+	[ $VC -ne 0 ] && return
+	ncmp "$ra" "$rb"; VC=$NC
+}
+
+# " name<TAB>version<TAB>arch<TAB>vendor<TAB>repository" for each package in
+# a repository's name/version/architecture/vendor lines (stdin); a record
+# starts at its name line.
+repo_index() {	# repository
+	if command -v awk > /dev/null 2>&1; then	# the same, faster
+		awk -v repo="$1" 'function out() {
+				if (n != "" && v != "") printf " %s\t%s\t%s\t%s\t%s\n", n, v, a, d, repo
+			}
+			/^\tname: / { out(); n = substr($0, 8); v = a = d = ""; next }
+			/^\tversion: / { if (v == "") v = substr($0, 11); next }
+			/^\tarchitecture: / { if (a == "") a = substr($0, 16); next }
+			/^\tvendor: / { if (d == "") d = substr($0, 10); next }
+			END { out() }'
+		return
+	fi
+	rn=; rv=; ra=; rvd=
+	while IFS= read -r l; do
+		case "$l" in
+			"${TAB}name: "*)
+				[ -n "$rn" ] && [ -n "$rv" ] && printf ' %s\t%s\t%s\t%s\t%s\n' "$rn" "$rv" "$ra" "$rvd" "$1"
+				rn=${l#*: }; rv=; ra=; rvd= ;;
+			"${TAB}version: "*) [ -z "$rv" ] && rv=${l#*: } ;;
+			"${TAB}architecture: "*) [ -z "$ra" ] && ra=${l#*: } ;;
+			"${TAB}vendor: "*) [ -z "$rvd" ] && rvd=${l#*: } ;;
+		esac
+	done
+	[ -n "$rn" ] && [ -n "$rv" ] && printf ' %s\t%s\t%s\t%s\t%s\n' "$rn" "$rv" "$ra" "$rvd" "$1"
+}
+# the lines of `package_repo list -v` kept (in this order in each record)
+RIDX_PAT="^${TAB}(name|vendor|architecture|version): "
+
+# Name, version and vendor of an installed package file: PI_NAME, PI_VER,
+# PI_VENDOR. Fails when it does not parse.
+pkg_ident() {	# path
+	if [ -n "$REPOFIX" ]; then
+		[ -f "$REPOFIX/info-${1##*/}" ] || return 1
+		while IFS= read -r l || [ -n "$l" ]; do printf '%s\n' "$l"; done < "$REPOFIX/info-${1##*/}"
+	else
+		package list -i "$1" 2>/dev/null || return 1
+	fi > "$T/ident"
+	PI_NAME=; PI_VER=; PI_VENDOR=
+	while IFS= read -r l; do
+		l=${l#"${l%%[! 	]*}"}
+		case "$l" in
+			"name: "*) [ -z "$PI_NAME" ] && PI_NAME=${l#name: } ;;
+			"version: "*) [ -z "$PI_VER" ] && PI_VER=${l#version: } ;;
+			"vendor: "*) [ -z "$PI_VENDOR" ] && PI_VENDOR=${l#vendor: } ;;
+		esac
+	done < "$T/ident"
+	[ -n "$PI_NAME" ] && [ -n "$PI_VER" ]
+}
+
+if ! command -v grep > /dev/null 2>&1; then
+	echo "SKIP  packages held back by a vendor change (needs grep)"
+elif [ -z "$REPOFIX" ] && ! command -v package_repo > /dev/null 2>&1; then
+	:	# not Haiku
+else
+	# installed packages, by their file names (name-version-revision-arch.hpkg):
+	# IV_<key> the version and IP_<key> the path of each (key: the name with
+	# "_" for characters other than letters, digits and "_"), $T/iname the
+	# repositories' name line of each, $T/isame a repository entry of the
+	# installed version
+	exec 4> "$T/iname" 5> "$T/isame"
+	for vol in $VOLUMES; do
+		[ -d "$vol/packages" ] || continue
+		active_files "$vol" > "$T/active"
+		while IFS= read -r f; do
+			[ -f "$vol/packages/$f" ] || continue
+			b=${f%.hpkg}
+			case "$b" in
+				*-*-*-*) r=${b%-*}; rev=${r##*-}; r=${r%-*}; v=${r##*-}; n=${r%-*}
+					case "$n" in *-*) n= ;; esac
+					v="$v-$rev" ;;
+				*) n= ;;
+			esac
+			if [ -z "$n" ]; then	# an unusual file name: ask the file
+				pkg_ident "$vol/packages/$f" || continue
+				n=$PI_NAME; v=$PI_VER
+			fi
+			k=${n//[!A-Za-z0-9_]/_}
+			eval "IV_$k=\$v; IP_$k=\$vol/packages/\$f"
+			printf '\tname: %s\n' "$n" >&4
+			printf ' %s\t%s\t\n' "$n" "$v" >&5
+		done < "$T/active"
+	done
+	exec 4>&- 5>&-
+	# Each repository's records of installed names: its name, vendor,
+	# architecture and version lines are kept (the cache), then grep picks
+	# each installed name's line and the three after it.
+	: > "$T/ridx"; nrepo=0
+	if [ -n "$REPOFIX" ]; then
+		for r in "$REPOFIX"/repo-*; do
+			[ -f "$r" ] || continue
+			nrepo=$((nrepo + 1))
+			grep -a -E "$RIDX_PAT" "$r" | grep -a -x -F -A 3 -f "$T/iname" \
+				| repo_index "${r##*/repo-}" >> "$T/ridx"
+		done
+	else
+		mkdir -p "$RIDX_DIR" 2>/dev/null || { RIDX_DIR=$T/ridxc; IVCACHE=; }
+		mkdir -p "$RIDX_DIR"
+		for r in "$REPODIR"/*; do
+			[ -f "$r" ] || continue
+			nrepo=$((nrepo + 1))
+			c="$RIDX_DIR/${r##*/}"
+			if [ ! -f "$c" ] || [ "$r" -nt "$c" ]; then
+				package_repo list -v "$r" 2>/dev/null | grep -a -E "$RIDX_PAT" > "$c.new"
+				if [ -s "$c.new" ]; then mv -f "$c.new" "$c"; else rm -f "$c.new"; fi
+			fi
+			[ -f "$c" ] && grep -a -x -F -A 3 -f "$T/iname" "$c" \
+				| repo_index "${r##*/}" >> "$T/ridx"
+		done
+	fi
+	# repository entries of installed names in another version than installed,
+	# the newer ones kept per name: NW_<key> "version<TAB>arch<TAB>vendor<TAB>
+	# repository" lines (a pass over a file per name took seconds on an Atom)
+	grep -v -F -f "$T/isame" "$T/ridx" > "$T/rhits"
+	CANDS=
+	while IFS="$TAB" read -r hn hv ha hvd hr; do
+		hn=${hn# }; k=${hn//[!A-Za-z0-9_]/_}
+		eval "iv=\${IV_$k-}"
+		[ -n "$iv" ] || continue
+		vcmp "$hv" "$iv"
+		[ $VC -gt 0 ] || continue
+		eval "nw=\${NW_$k-}"
+		[ -n "$nw" ] || CANDS="$CANDS $hn"
+		eval "NW_$k=\$nw\$hv\$TAB\$ha\$TAB\$hvd\$TAB\$hr\$NL"
+	done < "$T/rhits"
+	# The vendor of each of those installed files: from $IVCACHE ("name<TAB>
+	# path<TAB>version<TAB>vendor", rewritten with this run's), else read.
+	if [ -n "$IVCACHE" ] && [ -f "$IVCACHE" ]; then
+		while IFS="$TAB" read -r n ip iv ivd; do
+			k=${n//[!A-Za-z0-9_]/_}
+			eval "p=\${IP_$k-}"
+			[ -n "$p" ] && [ "$p" = "$ip" ] && eval "IVD_$k=\$ivd; IVV_$k=\$iv; IVK_$k=yes"
+		done < "$IVCACHE"
+	fi
+	stuck=0; : > "$T/ivc"
+	for n in $CANDS; do
+		k=${n//[!A-Za-z0-9_]/_}
+		eval "p=\$IP_$k; iv=\$IV_$k; nw=\$NW_$k; known=\${IVK_$k-}"
+		if [ "$known" = yes ]; then
+			eval "PI_VENDOR=\$IVD_$k; PI_VER=\$IVV_$k"
+		else
+			pkg_ident "$p" || continue
+		fi
+		printf '%s\t%s\t%s\t%s\n' "$n" "$p" "$PI_VER" "$PI_VENDOR" >> "$T/ivc"
+		same=no; best=
+		while IFS="$TAB" read -r hv ha hvd hr; do
+			[ -n "$hv" ] || continue
+			if [ "$PI_VER" != "$iv" ]; then	# newer than the file name said
+				vcmp "$hv" "$PI_VER"
+				[ $VC -gt 0 ] || continue
+			fi
+			[ "$hvd" = "$PI_VENDOR" ] && { same=yes; break; }
+			if [ -z "$best" ]; then
+				best=$hv; bha=$ha; bvd=$hvd; brepo=$hr
+			else
+				vcmp "$hv" "$best"
+				[ $VC -gt 0 ] && { best=$hv; bha=$ha; bvd=$hvd; brepo=$hr; }
+			fi
+		done <<EOF
+$nw
+EOF
+		# a newer version from its own vendor: a plain update, pkgman does it
+		[ "$same" = yes ] && continue
+		[ -n "$best" ] || continue
+		stuck=$((stuck + 1))
+		warn "pkgman update never upgrades $n $PI_VER (vendor \"$PI_VENDOR\"): $brepo has $best from vendor \"$bvd\", and updates do not change vendors"
+		hint "update it in R AppMarket if it lists it (its Update button installs the repository's signed file), or download $n-$best-${bha:-any}.hpkg from $brepo and run: pkgman install <that file>"
+	done
+	[ -n "$IVCACHE" ] && cp "$T/ivc" "$IVCACHE" 2>/dev/null
+	[ $stuck -eq 0 ] && ok "no installed package is held back by a vendor change ($nrepo repositories)"
+fi
 
 # 6. free space
 # `df /boot` prints one field per line: "  Free Blocks:  176.8 GiB (... blocks)"
