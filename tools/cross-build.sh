@@ -46,7 +46,7 @@ X86_GENERATED="${X86_GENERATED:-/vaio-p/work/generated.x86_gcc2h}"
 X86_SOURCE="${X86_SOURCE:-/vaio-p/work/renku}"
 
 CXXFLAGS="-O2 -Wall -Wextra -Wno-multichar -Wno-unused-parameter"
-SOURCES="main.cpp Bundles.h SafeOps.h Strings.h DoctorReport.h"
+SOURCES="main.cpp Bundles.h SafeOps.h Strings.h DoctorReport.h DiskUsage.h"
 
 require_container() {
 	docker exec "$1" true 2>/dev/null \
@@ -112,7 +112,17 @@ x86)
 			set -e
 			W=/tmp/rappmarket-cross-\$\$; mkdir -p \$W && cd \$W && tar xf -
 			TOOLS=\$(ls -d $G/objects/linux/*/release/tools | head -1)
-			export LD_LIBRARY_PATH=$G/objects/linux/lib
+			# package extract runs with a private copy of its libraries
+			# whose attribute emulation is an empty directory of this run
+			# (as in make-hpkg.sh): the build tree's attribute database is
+			# neither read nor changed.
+			mkdir -p lib && cp $G/objects/linux/lib/*.so lib/
+			old=\$(grep -ao '/[[:alnum:]/._-]*/attributes' lib/libroot_build.so | head -1)
+			new=\$W/a; while [ \${#new} -lt \${#old} ]; do new=\${new}a; done
+			[ -n \"\$old\" ] && [ \${#new} -eq \${#old} ] || { echo \"cannot redirect \$old\" >&2; exit 1; }
+			OLD=\$old NEW=\$new perl -0777 -pi -e 's/\\Q\$ENV{OLD}\\E\\0/\$ENV{NEW}\\0/' lib/libroot_build.so
+			grep -q \"\$new\" lib/libroot_build.so && mkdir \"\$new\"
+			export LD_LIBRARY_PATH=\$W/lib
 			mkdir -p syslibs
 			for p in gcc_x86_syslibs_devel gcc_x86_syslibs; do
 				\$TOOLS/package/package extract -C syslibs \$(ls $G/download/\$p-*.hpkg | head -1) >&2

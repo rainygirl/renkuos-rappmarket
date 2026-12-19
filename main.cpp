@@ -8,6 +8,7 @@
 // hand in Terminal. Before pkgman installs anything it checks the signature
 // of pkgman.rainygirl.com's repositories (see SafeOps.h).
 #include <Alert.h>
+#include <AppFileInfo.h>
 #include <Application.h>
 #include <Autolock.h>
 #include <Bitmap.h>
@@ -35,6 +36,7 @@
 #include <NodeInfo.h>
 #include <Path.h>
 #include <PopUpMenu.h>
+#include <Roster.h>
 #include <ScrollView.h>
 #include <String.h>
 #include <StringView.h>
@@ -45,6 +47,7 @@
 #include <Window.h>
 
 #include <OS.h>
+#include <fs_info.h>
 #include <StringList.h>
 #include <package/PackageInfo.h>
 #include <package/PackageInfoSet.h>
@@ -80,6 +83,7 @@ using BPackageKit::BRepositoryCache;
 #include <vector>
 
 #include "Bundles.h"
+#include "DiskUsage.h"
 #include "DoctorReport.h"
 #include "SafeOps.h"
 #include "Strings.h"
@@ -3406,8 +3410,14 @@ InstallThreadFunc(void* data)
 		success = have != installed.end() && have->second.Compare(
 			BPackageVersion(job->versions.StringAt(0))) == 0;
 	} else {
+		VersionMap homeInstalled;
+		if (job->home)
+			CollectInstalledVersions(&homeInstalled, true);
 		for (int32 i = 0; i < job->names.CountStrings(); i++) {
-			if (IsPackageInstalled(job->names.StringAt(i)) != (job->kind == kJobInstall))
+			const BString& name = job->names.StringAt(i);
+			bool installed = job->home ? homeInstalled.find(name) != homeInstalled.end()
+				: IsPackageInstalled(name);
+			if (installed != (job->kind == kJobInstall))
 				success = false;
 		}
 	}
@@ -5212,6 +5222,1228 @@ private:
 };
 
 
+// --- disk usage ---------------------------------------------------------------
+//
+// File > Disk usage...: every installed package (both packages folders) with
+// its file size, the size of the settings and cache DiskUsage.h knows for
+// it, and when it was last used; data left behind by a known app that is no
+// longer installed; the free space of each volume. Measuring runs on a
+// thread of its own, as do Clear cache and Delete settings; Uninstall goes
+// through the main window's job (pkgman, with the plan check).
+
+static const uint32 kMsgShowDiskUsage = 'RDsk';
+static const uint32 kMsgDiskScan = 'RDsS';
+static const uint32 kMsgDiskScanDone = 'RDsD';
+static const uint32 kMsgDiskSelect = 'RDsL';
+static const uint32 kMsgDiskClearCache = 'RDcc';
+static const uint32 kMsgDiskClearCacheConfirm = 'RDcC';
+static const uint32 kMsgDiskDeleteSettings = 'RDds';
+static const uint32 kMsgDiskDeleteSettingsConfirm = 'RDdC';
+static const uint32 kMsgDiskRemoveDone = 'RDrD';
+static const uint32 kMsgDiskUninstall = 'RDun';
+static const uint32 kMsgDiskUninstallConfirm = 'RDuC';
+// Disk usage window -> main window: uninstall "name" (bool "home").
+static const uint32 kMsgDiskUninstallRequest = 'RDuR';
+// Main window -> Disk usage window: "started" (an uninstall job began, or
+// was refused because another runs) or "done".
+static const uint32 kMsgDiskJobState = 'RDjS';
+static const uint32 kMsgDiskActivate = 'RDac';
+
+
+struct DiskEntry {
+	diskusage::Row row;
+	diskusage::AppPaths paths;
+	std::vector<diskusage::PathSize> settings;
+	std::vector<diskusage::PathSize> cache;
+};
+
+struct DiskVolume {
+	BString name;
+	long long freeBytes;
+	long long capacity;
+};
+
+struct DiskScan {
+	int32 run;
+	BString configDir;
+	std::vector<DiskEntry> entries;
+	std::vector<DiskVolume> volumes;
+	BString recent;		// what the registrar gave, for RAPPMARKET_DISK_DUMP
+	DiskScan() : run(0) {}
+};
+
+struct DiskScanJob {
+	BMessenger target;
+	int32 run;
+};
+
+
+static BString
+UserConfigDir()
+{
+	BPath path;
+	if (find_directory(B_USER_CONFIG_DIRECTORY, &path) != B_OK)
+		return BString("/boot/home/config");
+	return BString(path.Path());
+}
+
+
+static BString
+LowerCase(const char* text)
+{
+	BString lower(text);
+	lower.ToLower();
+	return lower;
+}
+
+
+// The registrar's recent applications, newest first: by the package an
+// app's file comes from (packagefs's SYS:PACKAGE attribute, "name-version")
+// and by signature (lower case). Ranks from 1. The registrar lists only
+// apps the MIME database has an app hint for -- set when the app is
+// launched through the roster (Deskbar, Tracker, `open`), not when a shell
+// runs it directly.
+static void
+CollectRecentApps(std::map<BString, int>* byPackage, std::map<BString, int>* bySignature,
+	BString* listed)
+{
+	BMessage refs;
+	be_roster->GetRecentApps(&refs, 100);
+	entry_ref ref;
+	for (int32 i = 0; refs.FindRef("refs", i, &ref) == B_OK; i++) {
+		int rank = i + 1;
+		*listed << " " << rank << ":" << ref.name;
+		BNode node(&ref);
+		BString package;
+		if (node.InitCheck() == B_OK
+				&& node.ReadAttrString("SYS:PACKAGE", &package) == B_OK) {
+			BString name(diskusage::PackageNameOf(package.String()).c_str());
+			if (name.Length() > 0 && byPackage->find(name) == byPackage->end())
+				(*byPackage)[name] = rank;
+		}
+		BFile file(&ref, B_READ_ONLY);
+		BAppFileInfo info(&file);
+		char signature[B_MIME_TYPE_LENGTH];
+		if (info.InitCheck() == B_OK && info.GetSignature(signature) == B_OK) {
+			BString key = LowerCase(signature);
+			if (bySignature->find(key) == bySignature->end())
+				(*bySignature)[key] = rank;
+		}
+	}
+}
+
+
+// The rank of an app in the recent applications list: by its package, by
+// any of its signatures, and -- when the registrar gave nothing at all --
+// from its settings file. 0: not there.
+static int
+RecentRank(const diskusage::Row& row, const diskusage::AppPaths& paths,
+	const std::map<BString, int>& byPackage, const std::map<BString, int>& bySignature,
+	const std::string& rosterSettings)
+{
+	int rank = 0;
+	std::map<BString, int>::const_iterator found = byPackage.find(row.name.c_str());
+	if (found != byPackage.end())
+		rank = found->second;
+	for (size_t i = 0; i < paths.signatures.size(); i++) {
+		int candidate = 0;
+		if (!byPackage.empty() || !bySignature.empty()) {
+			found = bySignature.find(LowerCase(paths.signatures[i].c_str()));
+			if (found != bySignature.end())
+				candidate = found->second;
+		} else
+			candidate = diskusage::RecentRankInSettings(rosterSettings, paths.signatures[i]);
+		if (candidate > 0 && (rank == 0 || candidate < rank))
+			rank = candidate;
+	}
+	return rank;
+}
+
+
+static void
+MeasurePaths(const BString& configDir, DiskEntry* entry)
+{
+	for (size_t i = 0; i < entry->paths.settings.size(); i++) {
+		diskusage::PathSize size;
+		size.relative = entry->paths.settings[i];
+		size.stats = diskusage::Measure(diskusage::ResolveDataPath(configDir.String(),
+			size.relative));
+		entry->settings.push_back(size);
+	}
+	for (size_t i = 0; i < entry->paths.cache.size(); i++) {
+		diskusage::PathSize size;
+		size.relative = entry->paths.cache[i];
+		size.stats = diskusage::Measure(diskusage::ResolveDataPath(configDir.String(),
+			size.relative));
+		entry->cache.push_back(size);
+	}
+	diskusage::SumData(entry->settings, entry->cache, &entry->row.settingsBytes,
+		&entry->row.cacheBytes, &entry->row.dataTime);
+}
+
+
+static bool
+AnyPathExists(const DiskEntry& entry)
+{
+	for (size_t i = 0; i < entry.settings.size(); i++) {
+		if (entry.settings[i].stats.exists)
+			return true;
+	}
+	for (size_t i = 0; i < entry.cache.size(); i++) {
+		if (entry.cache[i].stats.exists)
+			return true;
+	}
+	return false;
+}
+
+
+static void
+CollectVolumes(std::vector<DiskVolume>* volumes)
+{
+	int32 cookie = 0;
+	dev_t device;
+	while ((device = next_dev(&cookie)) >= 0) {
+		fs_info info;
+		if (fs_stat_dev(device, &info) != 0)
+			continue;
+		long long capacity = (long long)info.total_blocks * info.block_size;
+		if (!diskusage::ShowVolume(info.fsh_name,
+				(info.flags & B_FS_IS_PERSISTENT) != 0, capacity))
+			continue;
+		DiskVolume volume;
+		volume.name = info.volume_name[0] != '\0' ? info.volume_name : info.device_name;
+		volume.freeBytes = (long long)info.free_blocks * info.block_size;
+		volume.capacity = capacity;
+		volumes->push_back(volume);
+	}
+}
+
+
+static status_t
+DiskScanThreadFunc(void* data)
+{
+	DiskScanJob* job = (DiskScanJob*)data;
+	DiskScan* scan = new DiskScan;
+	scan->run = job->run;
+	scan->configDir = UserConfigDir();
+
+	std::map<BString, int> recentByPackage, recentBySignature;
+	CollectRecentApps(&recentByPackage, &recentBySignature, &scan->recent);
+	std::string rosterSettings;
+	if (recentByPackage.empty() && recentBySignature.empty()) {
+		BPath path;
+		if (find_directory(B_USER_SETTINGS_DIRECTORY, &path) == B_OK
+				&& path.Append("system/registrar/RosterSettings") == B_OK)
+			safeops::ReadFile(path.Path(), &rosterSettings);
+	}
+
+	// The installed packages: the package files at the top of each
+	// packages folder (older states are in administrative/).
+	std::set<int> claimedApps;
+	std::vector<std::string> claimedPaths;
+	std::vector<diskusage::PackageDeps> deps;
+	directory_which locations[] = {
+		B_SYSTEM_PACKAGES_DIRECTORY, B_USER_PACKAGES_DIRECTORY
+	};
+	for (int32 l = 0; l < 2; l++) {
+		BPath folder;
+		if (find_directory(locations[l], &folder) != B_OK)
+			continue;
+		BDirectory dir(folder.Path());
+		BEntry entry;
+		while (dir.InitCheck() == B_OK && dir.GetNextEntry(&entry) == B_OK) {
+			BPath path;
+			struct stat st;
+			if (entry.GetPath(&path) != B_OK || lstat(path.Path(), &st) != 0
+					|| !S_ISREG(st.st_mode))
+				continue;
+			BString file(path.Path());
+			if (file.Length() < 5 || file.FindLast(".hpkg") != file.Length() - 5)
+				continue;
+			DiskEntry disk;
+			// What it provides and requires, for AnalyzeDeps below; read
+			// as text (GetConfigString), BObjectList stays out (PtrList).
+			BPackageInfo info;
+			bool valid = info.ReadFromPackageFile(file.String()) == B_OK
+				&& info.InitCheck() == B_OK;
+			disk.row.name = valid ? info.Name().String()
+				: diskusage::PackageNameOf(file.String());
+			diskusage::PackageDeps packageDeps;
+			if (valid) {
+				disk.row.version = info.Version().ToString().String();
+				BString config;
+				if (info.GetConfigString(config) == B_OK)
+					diskusage::ParsePackageInfoDeps(config.String(), &packageDeps);
+			}
+			packageDeps.name = disk.row.name;
+			deps.push_back(packageDeps);
+			disk.row.file = file.String();
+			disk.row.home = l == 1;
+			disk.row.installed = true;
+			disk.row.protection = diskusage::ProtectionOf(disk.row.name);
+			disk.row.packageBytes = (long long)st.st_size;
+			disk.row.packageTime = (long long)st.st_mtime;
+			int known = diskusage::FindKnownApp(disk.row.name);
+			if (known >= 0) {
+				claimedApps.insert(known);
+				diskusage::PathsOf((size_t)known, &disk.paths);
+				for (size_t i = 0; i < disk.paths.settings.size(); i++)
+					claimedPaths.push_back(disk.paths.settings[i]);
+				for (size_t i = 0; i < disk.paths.cache.size(); i++)
+					claimedPaths.push_back(disk.paths.cache[i]);
+				MeasurePaths(scan->configDir, &disk);
+			}
+			disk.row.recentRank = RecentRank(disk.row, disk.paths, recentByPackage,
+				recentBySignature, rosterSettings);
+			scan->entries.push_back(disk);
+		}
+	}
+
+	// The system packages' own needs are not offered for removal, nor what
+	// another installed package needs (its plan would remove that one too).
+	std::vector<bool> systemNeeded;
+	std::vector<std::vector<std::string> > neededBy;
+	diskusage::AnalyzeDeps(deps, &systemNeeded, &neededBy);
+	for (size_t i = 0; i < scan->entries.size() && i < deps.size(); i++) {
+		diskusage::Row& row = scan->entries[i].row;
+		if (systemNeeded[i] && row.protection == diskusage::kRemovable)
+			row.protection = diskusage::kProtectedNeededBySystem;
+		for (size_t n = 0; n < neededBy[i].size(); n++) {
+			if (n > 0)
+				row.neededBy += ", ";
+			row.neededBy += neededBy[i][n];
+		}
+	}
+
+	// What known apps that are not installed left behind -- unless an
+	// installed package (or an earlier row) already counts the same path.
+	bool secondaryX86 = strcmp(CurrentArch(), "x86") == 0;
+	for (size_t i = 0; i < diskusage::kKnownAppCount; i++) {
+		if (claimedApps.count((int)i) > 0)
+			continue;
+		DiskEntry disk;
+		diskusage::PathsOf(i, &disk.paths);
+		bool overlaps = false;
+		std::vector<std::string> mine(disk.paths.settings);
+		mine.insert(mine.end(), disk.paths.cache.begin(), disk.paths.cache.end());
+		for (size_t a = 0; a < mine.size() && !overlaps; a++) {
+			for (size_t b = 0; b < claimedPaths.size() && !overlaps; b++)
+				overlaps = diskusage::Overlaps(mine[a], claimedPaths[b]);
+		}
+		if (overlaps)
+			continue;
+		MeasurePaths(scan->configDir, &disk);
+		if (!AnyPathExists(disk))
+			continue;
+		disk.row.name = diskusage::DisplayName(i, secondaryX86);
+		disk.row.installed = false;
+		disk.row.protection = diskusage::kRemovable;
+		disk.row.recentRank = RecentRank(disk.row, disk.paths, recentByPackage,
+			recentBySignature, rosterSettings);
+		claimedPaths.insert(claimedPaths.end(), mine.begin(), mine.end());
+		scan->entries.push_back(disk);
+	}
+
+	// Biggest first.
+	std::vector<diskusage::Row> rows;
+	for (size_t i = 0; i < scan->entries.size(); i++)
+		rows.push_back(scan->entries[i].row);
+	std::vector<DiskEntry> sorted;
+	diskusage::SortRows(&rows);
+	std::vector<bool> taken(scan->entries.size(), false);
+	for (size_t r = 0; r < rows.size(); r++) {
+		for (size_t i = 0; i < scan->entries.size(); i++) {
+			if (!taken[i] && scan->entries[i].row.name == rows[r].name
+					&& scan->entries[i].row.file == rows[r].file) {
+				taken[i] = true;
+				sorted.push_back(scan->entries[i]);
+				break;
+			}
+		}
+	}
+	scan->entries.swap(sorted);
+
+	CollectVolumes(&scan->volumes);
+
+	BMessage done(kMsgDiskScanDone);
+	done.AddPointer("scan", scan);
+	if (job->target.SendMessage(&done) != B_OK)
+		delete scan;
+	delete job;
+	return B_OK;
+}
+
+
+struct DiskRemoveJob {
+	BMessenger target;
+	BString name;
+	bool settings;			// else the cache
+	std::vector<std::string> paths;	// absolute
+	std::vector<bool> keepFolder;
+};
+
+static status_t
+DiskRemoveThreadFunc(void* data)
+{
+	DiskRemoveJob* job = (DiskRemoveJob*)data;
+	long long bytes = 0;
+	BString failed;
+	int32 failures = 0;
+	for (size_t i = 0; i < job->paths.size(); i++) {
+		diskusage::TreeStats before = diskusage::Measure(job->paths[i]);
+		diskusage::RemoveResult result = diskusage::Remove(job->paths[i],
+			job->keepFolder[i]);
+		diskusage::TreeStats after = diskusage::Measure(job->paths[i]);
+		bytes += before.bytes - after.bytes;
+		for (size_t f = 0; f < result.failed.size(); f++) {
+			if (failures++ < 12)
+				failed << "\n" << result.failed[f].c_str();
+		}
+	}
+	if (failures > 12)
+		failed << "\n...";
+	BMessage done(kMsgDiskRemoveDone);
+	done.AddString("name", job->name);
+	done.AddBool("settings", job->settings);
+	done.AddInt64("bytes", bytes);
+	done.AddInt32("failures", failures);
+	done.AddString("failed", failed);
+	job->target.SendMessage(&done);
+	delete job;
+	return B_OK;
+}
+
+
+// Column geometry shared by the header and the rows: name on the left,
+// then package file, settings, cache and last used, right-aligned sizes.
+struct DiskColumns {
+	float name, file, settings, cache, used, right;
+
+	DiskColumns(float left, float right)
+	{
+		this->right = right;
+		used = right - Px(150);
+		cache = used - Px(84);
+		settings = cache - Px(84);
+		file = settings - Px(84);
+		name = left + Px(8);
+	}
+};
+
+
+static void
+DrawRightAligned(BView* view, const char* text, float rightEdge, float baseline)
+{
+	view->DrawString(text, BPoint(rightEdge - view->StringWidth(text), baseline));
+}
+
+
+class DiskHeaderView : public BView {
+public:
+	DiskHeaderView()
+		:
+		BView("disk-header", B_WILL_DRAW | B_FULL_UPDATE_ON_RESIZE)
+	{
+		SetViewUIColor(B_PANEL_BACKGROUND_COLOR);
+		SetLowUIColor(B_PANEL_BACKGROUND_COLOR);
+		SetHighUIColor(B_PANEL_TEXT_COLOR);
+		BFont bold(be_bold_font);
+		SetFont(&bold);
+	}
+
+	BSize MinSize()
+	{
+		return BSize(Px(560), _Height());
+	}
+
+	BSize MaxSize()
+	{
+		return BSize(B_SIZE_UNLIMITED, _Height());
+	}
+
+	BSize PreferredSize()
+	{
+		return BSize(Px(640), _Height());
+	}
+
+	void Draw(BRect)
+	{
+		BRect bounds = Bounds();
+		font_height fh;
+		GetFontHeight(&fh);
+		float baseline = bounds.top + Px(2) + ceilf(fh.ascent);
+		// The list's scroll bar is on the right of the rows.
+		DiskColumns columns(bounds.left + Px(2), bounds.right - B_V_SCROLL_BAR_WIDTH - Px(8));
+		DrawString(T(kDiskColName), BPoint(columns.name, baseline));
+		DrawRightAligned(this, T(kDiskColFile), columns.file + Px(76), baseline);
+		DrawRightAligned(this, T(kDiskColSettings), columns.settings + Px(76), baseline);
+		DrawRightAligned(this, T(kDiskColCache), columns.cache + Px(76), baseline);
+		DrawString(T(kDiskColLastUsed), BPoint(columns.used + Px(8), baseline));
+	}
+
+private:
+	float _Height()
+	{
+		font_height fh;
+		GetFontHeight(&fh);
+		return ceilf(fh.ascent + fh.descent) + Px(4);
+	}
+};
+
+
+static BString
+DiskTags(const diskusage::Row& row)
+{
+	BString tags;
+	if (!row.installed)
+		tags = T(kDiskTagLeftover);
+	else if (row.protection == diskusage::kProtectedSystem
+			|| row.protection == diskusage::kProtectedNeededBySystem)
+		tags = T(kDiskTagSystem);
+	else if (row.protection == diskusage::kProtectedSelf)
+		tags = T(kDiskTagSelf);
+	if (row.home) {
+		if (tags.Length() > 0)
+			tags << ", ";
+		tags << T(kDiskTagHome);
+	}
+	return tags;
+}
+
+
+static BString
+DiskLastUsedShort(const diskusage::Row& row)
+{
+	diskusage::LastUsed used = diskusage::ChooseLastUsed(row.recentRank, row.dataTime,
+		row.packageTime);
+	switch (used.source) {
+		case diskusage::kUsedRecentApps:
+			return TFInt(kDiskUsedRecent, used.rank);
+		case diskusage::kUsedDataTime:
+			return TF(kDiskUsedData, diskusage::FormatDate(used.time).c_str());
+		case diskusage::kUsedPackageTime:
+			return TF(kDiskUsedPackage, diskusage::FormatDate(used.time).c_str());
+		default:
+			return BString(T(kDiskUsedUnknown));
+	}
+}
+
+
+static BString
+DiskLastUsedLong(const diskusage::Row& row)
+{
+	diskusage::LastUsed used = diskusage::ChooseLastUsed(row.recentRank, row.dataTime,
+		row.packageTime);
+	switch (used.source) {
+		case diskusage::kUsedRecentApps:
+		{
+			BString text = TFInt(kDiskSourceRecent, used.rank);
+			if (used.time > 0)
+				text << " " << TF(kDiskSourceDataToo,
+					diskusage::FormatDate(used.time).c_str());
+			return text;
+		}
+		case diskusage::kUsedDataTime:
+			return TF(kDiskSourceData, diskusage::FormatDate(used.time).c_str());
+		case diskusage::kUsedPackageTime:
+			return TF(kDiskSourcePackage, diskusage::FormatDate(used.time).c_str());
+		default:
+			return BString(T(kDiskSourceUnknown));
+	}
+}
+
+
+static BString
+SizeText(long long bytes)
+{
+	return BString(diskusage::FormatSize(bytes).c_str());
+}
+
+
+class DiskRow : public BListItem {
+public:
+	DiskRow(const diskusage::Row& row, int32 index)
+		:
+		fRow(row),
+		fIndex(index)
+	{
+	}
+
+	int32 Index() const { return fIndex; }
+
+	void Update(BView* owner, const BFont* font)
+	{
+		BListItem::Update(owner, font);
+		font_height fh;
+		font->GetHeight(&fh);
+		float line = ceilf(fh.ascent + fh.descent + fh.leading);
+		SetHeight(line + ceilf(line * 0.85f) + Px(7));
+	}
+
+	void DrawItem(BView* owner, BRect frame, bool complete)
+	{
+		rgb_color background = IsSelected()
+			? ui_color(B_LIST_SELECTED_BACKGROUND_COLOR) : ui_color(B_LIST_BACKGROUND_COLOR);
+		rgb_color text = IsSelected()
+			? ui_color(B_LIST_SELECTED_ITEM_TEXT_COLOR) : ui_color(B_LIST_ITEM_TEXT_COLOR);
+		rgb_color dim = IsSelected() ? text : tint_color(text, B_LIGHTEN_1_TINT);
+		owner->SetLowColor(background);
+		owner->SetHighColor(background);
+		owner->FillRect(frame);
+
+		BFont font;
+		owner->GetFont(&font);
+		font_height fh;
+		font.GetHeight(&fh);
+		float baseline = frame.top + Px(3) + ceilf(fh.ascent);
+		DiskColumns columns(frame.left, frame.right - Px(6));
+
+		BFont bold(font);
+		bold.SetFace(B_BOLD_FACE);
+		owner->SetFont(&bold);
+		owner->SetHighColor(fRow.installed && fRow.protection == diskusage::kRemovable
+			? text : dim);
+		BString name(fRow.name.c_str());
+		owner->TruncateString(&name, B_TRUNCATE_END, columns.file - columns.name - Px(8));
+		owner->DrawString(name.String(), BPoint(columns.name, baseline));
+		owner->SetFont(&font);
+
+		owner->SetHighColor(text);
+		if (fRow.installed)
+			DrawRightAligned(owner, SizeText(fRow.packageBytes).String(),
+				columns.file + Px(76), baseline);
+		_DrawSize(owner, fRow.settingsBytes, columns.settings + Px(76), baseline,
+			text, dim);
+		_DrawSize(owner, fRow.cacheBytes, columns.cache + Px(76), baseline, text, dim);
+		BString used = DiskLastUsedShort(fRow);
+		owner->TruncateString(&used, B_TRUNCATE_END, columns.right - columns.used - Px(8));
+		owner->DrawString(used.String(), BPoint(columns.used + Px(8), baseline));
+
+		// Second line: version, tags, total.
+		BFont small(font);
+		small.SetSize(font.Size() * 0.85f);
+		font_height sfh;
+		small.GetHeight(&sfh);
+		owner->SetFont(&small);
+		owner->SetHighColor(dim);
+		BString detail(fRow.version.c_str());
+		BString tags = DiskTags(fRow);
+		if (tags.Length() > 0) {
+			if (detail.Length() > 0)
+				detail << "  \xc2\xb7  ";
+			detail << tags;
+		}
+		float second = baseline + ceilf(fh.descent + fh.leading) + Px(1) + ceilf(sfh.ascent);
+		owner->TruncateString(&detail, B_TRUNCATE_END, columns.settings - columns.name);
+		owner->DrawString(detail.String(), BPoint(columns.name, second));
+		BString total("= ");
+		total << SizeText(fRow.Total());
+		DrawRightAligned(owner, total.String(), columns.cache + Px(76), second);
+		owner->SetFont(&font);
+	}
+
+private:
+	void _DrawSize(BView* owner, long long bytes, float right, float baseline,
+		rgb_color text, rgb_color dim)
+	{
+		if (bytes <= 0) {
+			owner->SetHighColor(dim);
+			DrawRightAligned(owner, "\xe2\x80\x94", right, baseline);	// em dash
+			owner->SetHighColor(text);
+			return;
+		}
+		DrawRightAligned(owner, SizeText(bytes).String(), right, baseline);
+	}
+
+	diskusage::Row fRow;
+	int32 fIndex;
+};
+
+
+class DiskUsageWindow : public BWindow {
+public:
+	DiskUsageWindow(BRect frame, const BMessenger& market)
+		:
+		BWindow(frame, T(kDiskWindowTitle), B_TITLED_WINDOW,
+			B_ASYNCHRONOUS_CONTROLS | B_AUTO_UPDATE_SIZE_LIMITS),
+		fMarket(market),
+		fScan(NULL),
+		fRun(0),
+		fScanning(false),
+		fRemoving(false),
+		fUninstalling(false),
+		fDump(getenv("RAPPMARKET_DISK_DUMP") != NULL)
+	{
+		fSummary = new StatusTextView("disk-summary", "");
+		BFont bold(be_bold_font);
+		fSummary->SetFont(&bold);
+
+		fVolumes = new BTextView("disk-volumes");
+		fVolumes->MakeEditable(false);
+		fVolumes->MakeSelectable(false);
+		fVolumes->SetWordWrap(true);
+		fVolumes->SetViewUIColor(B_PANEL_BACKGROUND_COLOR);
+		fVolumes->SetLowUIColor(B_PANEL_BACKGROUND_COLOR);
+		font_height fh;
+		be_plain_font->GetHeight(&fh);
+		float line = ceilf(fh.ascent + fh.descent + fh.leading);
+		fVolumes->SetExplicitMinSize(BSize(Px(300), line * 2));
+		fVolumes->SetExplicitMaxSize(BSize(B_SIZE_UNLIMITED, line * 3));
+
+		fList = new BListView("disk-list", B_SINGLE_SELECTION_LIST);
+		fList->SetSelectionMessage(new BMessage(kMsgDiskSelect));
+		BScrollView* listScroll = new BScrollView("disk-scroll", fList, 0, false, true);
+		listScroll->SetExplicitMinSize(BSize(Px(560), Px(200)));
+
+		fDetail = new BTextView("disk-detail");
+		fDetail->MakeEditable(false);
+		fDetail->SetWordWrap(true);
+		fDetail->SetInsets(4, 4, 4, 4);
+		fDetail->SetViewUIColor(B_PANEL_BACKGROUND_COLOR);
+		BScrollView* detailScroll = new BScrollView("disk-detail-scroll", fDetail, 0,
+			false, true, B_FANCY_BORDER);
+		detailScroll->SetExplicitMinSize(BSize(B_SIZE_UNSET, Px(120)));
+		detailScroll->SetExplicitMaxSize(BSize(B_SIZE_UNLIMITED, Px(120)));
+
+		fRefreshButton = new BButton("disk-refresh", T(kDiskRefreshButton),
+			new BMessage(kMsgDiskScan));
+		fClearButton = new BButton("disk-clear", T(kDiskClearCacheButton),
+			new BMessage(kMsgDiskClearCache));
+		fDeleteButton = new BButton("disk-delete", T(kDiskDeleteSettingsButton),
+			new BMessage(kMsgDiskDeleteSettings));
+		fUninstallButton = new BButton("disk-uninstall", T(kDiskUninstallButton),
+			new BMessage(kMsgDiskUninstall));
+
+		BLayoutBuilder::Group<>(this, B_VERTICAL, Px(6))
+			.SetInsets(Px(10))
+			.Add(fSummary)
+			.Add(fVolumes)
+			.Add(new DiskHeaderView())
+			.Add(listScroll, 1)
+			.Add(detailScroll)
+			.AddGroup(B_HORIZONTAL, Px(8))
+				.Add(fRefreshButton)
+				.AddGlue()
+				.Add(fClearButton)
+				.Add(fDeleteButton)
+				.Add(fUninstallButton)
+			.End();
+
+		_UpdateButtons();
+		PostMessage(kMsgDiskScan);
+	}
+
+	~DiskUsageWindow()
+	{
+		_ClearList();
+		delete fScan;
+	}
+
+	void MessageReceived(BMessage* message)
+	{
+		switch (message->what) {
+			case kMsgDiskScan:
+				_Scan();
+				break;
+
+			case kMsgDiskScanDone:
+			{
+				DiskScan* scan = NULL;
+				if (message->FindPointer("scan", (void**)&scan) != B_OK || scan == NULL)
+					break;
+				if (scan->run != fRun) {
+					delete scan;
+					break;
+				}
+				BString selected = _SelectedName();
+				fScanning = false;
+				delete fScan;
+				fScan = scan;
+				_ShowScan(selected);
+				_UpdateButtons();
+				_Dump();
+				break;
+			}
+
+			case kMsgDiskSelect:
+				// Also for a selection made by scripting (hey).
+				fList->ScrollToSelection();
+				_ShowSelected();
+				_UpdateButtons();
+				break;
+
+			case kMsgDiskClearCache:
+				_Ask(false);
+				break;
+
+			case kMsgDiskDeleteSettings:
+				_Ask(true);
+				break;
+
+			case kMsgDiskClearCacheConfirm:
+			case kMsgDiskDeleteSettingsConfirm:
+			{
+				int32 which = -1;
+				BString name;
+				if (message->FindInt32("which", &which) != B_OK || which != 1
+						|| message->FindString("name", &name) != B_OK)
+					break;
+				_Remove(name, message->what == kMsgDiskDeleteSettingsConfirm);
+				break;
+			}
+
+			case kMsgDiskRemoveDone:
+			{
+				fRemoving = false;
+				BString name, failed;
+				bool settings = false;
+				int64 bytes = 0;
+				int32 failures = 0;
+				message->FindString("name", &name);
+				message->FindBool("settings", &settings);
+				message->FindInt64("bytes", &bytes);
+				message->FindInt32("failures", &failures);
+				message->FindString("failed", &failed);
+				BString text = TF2(kDiskDeleted, name.String(), SizeText(bytes).String());
+				fResult = text;
+				if (failures > 0) {
+					text << "\n\n" << TF(kDiskDeleteFailed, failed.String());
+					BAlert* alert = new BAlert(T(kDiskWindowTitle), text.String(),
+						T(kOKButton), NULL, NULL, B_WIDTH_AS_USUAL, B_WARNING_ALERT);
+					alert->Go(NULL);
+				}
+				if (fDump) {
+					printf("disk-dump: %s %s: %lld bytes, %d failure(s)%s\n",
+						settings ? "delete settings" : "clear cache", name.String(),
+						(long long)bytes, (int)failures, failed.String());
+					fflush(stdout);
+				}
+				_Scan();
+				break;
+			}
+
+			case kMsgDiskUninstall:
+				_AskUninstall();
+				break;
+
+			case kMsgDiskUninstallConfirm:
+			{
+				int32 which = -1;
+				BString name;
+				bool home = false;
+				if (message->FindInt32("which", &which) != B_OK || which != 1
+						|| message->FindString("name", &name) != B_OK)
+					break;
+				message->FindBool("home", &home);
+				const DiskEntry* entry = _Find(name);
+				if (entry == NULL || !entry->row.installed
+						|| entry->row.protection != diskusage::kRemovable)
+					break;
+				BMessage request(kMsgDiskUninstallRequest);
+				request.AddString("name", name);
+				request.AddBool("home", home);
+				fMarket.SendMessage(&request);
+				break;
+			}
+
+			case kMsgDiskJobState:
+			{
+				bool started = false, done = false;
+				BString name;
+				message->FindBool("started", &started);
+				message->FindBool("done", &done);
+				message->FindString("name", &name);
+				if (started) {
+					fUninstalling = true;
+					fResult = TF(kDiskUninstalling, name.String());
+					fSummary->SetText(fResult.String());
+					if (fDump) {
+						printf("disk-dump: uninstall %s started\n", name.String());
+						fflush(stdout);
+					}
+				} else if (done) {
+					fUninstalling = false;
+					fResult = "";
+					if (fDump) {
+						bool success = false;
+						message->FindBool("success", &success);
+						printf("disk-dump: uninstall %s %s\n", name.String(),
+							success ? "done" : "failed");
+						fflush(stdout);
+					}
+					_Scan();
+				}
+				_UpdateButtons();
+				break;
+			}
+
+			case kMsgDiskActivate:
+				Activate();
+				break;
+
+			default:
+				BWindow::MessageReceived(message);
+		}
+	}
+
+private:
+	void _Scan()
+	{
+		if (fScanning)
+			return;
+		DiskScanJob* job = new DiskScanJob;
+		job->target = BMessenger(this);
+		job->run = ++fRun;
+		thread_id thread = spawn_thread(DiskScanThreadFunc, "disk usage",
+			B_LOW_PRIORITY, job);
+		if (thread < 0) {
+			delete job;
+			return;
+		}
+		fScanning = true;
+		fSummary->SetText(T(kDiskMeasuring));
+		_UpdateButtons();
+		resume_thread(thread);
+	}
+
+	void _ClearList()
+	{
+		for (int32 i = fList->CountItems() - 1; i >= 0; i--)
+			delete fList->RemoveItem(i);
+	}
+
+	const DiskEntry* _Find(const BString& name)
+	{
+		if (fScan == NULL)
+			return NULL;
+		for (size_t i = 0; i < fScan->entries.size(); i++) {
+			if (name == fScan->entries[i].row.name.c_str())
+				return &fScan->entries[i];
+		}
+		return NULL;
+	}
+
+	const DiskEntry* _Selected()
+	{
+		DiskRow* row = (DiskRow*)fList->ItemAt(fList->CurrentSelection());
+		if (row == NULL || fScan == NULL || row->Index() < 0
+				|| row->Index() >= (int32)fScan->entries.size())
+			return NULL;
+		return &fScan->entries[row->Index()];
+	}
+
+	BString _SelectedName()
+	{
+		const DiskEntry* entry = _Selected();
+		return entry != NULL ? BString(entry->row.name.c_str()) : BString();
+	}
+
+	void _ShowScan(const BString& selected)
+	{
+		_ClearList();
+		long long packages = 0, settings = 0, cache = 0;
+		int32 select = -1;
+		for (size_t i = 0; i < fScan->entries.size(); i++) {
+			const diskusage::Row& row = fScan->entries[i].row;
+			packages += row.packageBytes;
+			settings += row.settingsBytes;
+			cache += row.cacheBytes;
+			if (selected.Length() > 0 && selected == row.name.c_str())
+				select = (int32)i;
+			fList->AddItem(new DiskRow(row, (int32)i));
+		}
+		BString summary(T(kDiskSummary));
+		summary.ReplaceFirst("%s", SizeText(packages + settings + cache).String());
+		summary.ReplaceFirst("%s", SizeText(packages).String());
+		summary.ReplaceFirst("%s", SizeText(settings).String());
+		summary.ReplaceFirst("%s", SizeText(cache).String());
+		fSummary->SetText(fUninstalling ? fResult.String() : summary.String());
+		fSummaryText = summary;
+
+		BString volumes(T(kDiskFreeSpace));
+		for (size_t i = 0; i < fScan->volumes.size(); i++) {
+			const DiskVolume& volume = fScan->volumes[i];
+			volumes << (i == 0 ? " " : "  \xc2\xb7  ")
+				<< TF3(kDiskVolume, volume.name.String(),
+					SizeText(volume.freeBytes).String(),
+					SizeText(volume.capacity).String());
+		}
+		fVolumes->SetText(volumes.String());
+
+		if (select >= 0) {
+			fList->Select(select);
+			fList->ScrollToSelection();
+		}
+		_ShowSelected();
+	}
+
+	void _AppendPaths(BString* text, const std::vector<diskusage::PathSize>& paths)
+	{
+		for (size_t i = 0; i < paths.size(); i++) {
+			*text << "\n  ~/config/" << paths[i].relative.c_str() << "  ";
+			if (paths[i].stats.exists)
+				*text << SizeText(paths[i].stats.bytes);
+			else
+				*text << "(" << T(kDiskDetailNotThere) << ")";
+		}
+	}
+
+	void _ShowSelected()
+	{
+		const DiskEntry* entry = _Selected();
+		if (entry == NULL) {
+			BString text;
+			if (fResult.Length() > 0)
+				text << fResult << "\n\n";
+			text << T(kDiskSelectHint);
+			fDetail->SetText(text.String());
+			return;
+		}
+		const diskusage::Row& row = entry->row;
+		BString text(row.name.c_str());
+		if (row.version.length() > 0)
+			text << " " << row.version.c_str();
+		text << "  \xe2\x80\x94  " << SizeText(row.Total());
+		if (!row.installed)
+			text << "\n" << T(kDiskLeftoverNote);
+		else {
+			text << "\n" << TF2(kDiskDetailFile, row.file.c_str(),
+				SizeText(row.packageBytes).String());
+			if (row.home)
+				text << "\n" << T(kDiskInHome);
+		}
+		if (row.protection == diskusage::kProtectedSystem)
+			text << "\n" << T(kDiskProtectedSystem);
+		else if (row.protection == diskusage::kProtectedSelf)
+			text << "\n" << T(kDiskProtectedSelf);
+		else if (row.protection == diskusage::kProtectedNeededBySystem)
+			text << "\n" << T(kDiskNeededBySystem);
+		if (row.installed && row.neededBy.length() > 0)
+			text << "\n" << TF(kDiskNeededBy, row.neededBy.c_str());
+		text << "\n" << DiskLastUsedLong(row);
+		if (!entry->paths.known)
+			text << "\n\n" << T(kDiskDetailUnknownData);
+		else {
+			if (!entry->settings.empty()) {
+				text << "\n\n" << TF(kDiskDetailSettings, SizeText(row.settingsBytes).String());
+				_AppendPaths(&text, entry->settings);
+			}
+			if (!entry->cache.empty()) {
+				text << "\n\n" << TF(kDiskDetailCache, SizeText(row.cacheBytes).String());
+				_AppendPaths(&text, entry->cache);
+			}
+		}
+		if (fResult.Length() > 0)
+			text << "\n\n" << fResult;
+		fDetail->SetText(text.String());
+	}
+
+	static bool _AnyExists(const std::vector<diskusage::PathSize>& paths)
+	{
+		for (size_t i = 0; i < paths.size(); i++) {
+			if (paths[i].stats.exists && (paths[i].stats.bytes > 0
+					|| paths[i].stats.files > 0))
+				return true;
+		}
+		return false;
+	}
+
+	bool _CanClear(const DiskEntry* entry)
+	{
+		return entry != NULL && _AnyExists(entry->cache);
+	}
+
+	bool _CanDeleteSettings(const DiskEntry* entry)
+	{
+		return entry != NULL && entry->row.protection != diskusage::kProtectedSelf
+			&& _AnyExists(entry->settings);
+	}
+
+	bool _CanUninstall(const DiskEntry* entry)
+	{
+		return entry != NULL && entry->row.installed
+			&& entry->row.protection == diskusage::kRemovable
+			&& entry->row.neededBy.empty();
+	}
+
+	void _UpdateButtons()
+	{
+		bool idle = !fScanning && !fRemoving;
+		const DiskEntry* entry = _Selected();
+		fRefreshButton->SetEnabled(idle);
+		fClearButton->SetEnabled(idle && _CanClear(entry));
+		fDeleteButton->SetEnabled(idle && _CanDeleteSettings(entry));
+		fUninstallButton->SetEnabled(idle && !fUninstalling && _CanUninstall(entry));
+	}
+
+	// The app of `entry` that is running, if any (by its signatures);
+	// R AppMarket itself does not count.
+	BString _RunningApp(const DiskEntry* entry)
+	{
+		for (size_t i = 0; i < entry->paths.signatures.size(); i++) {
+			const char* signature = entry->paths.signatures[i].c_str();
+			if (strcasecmp(signature, "application/x-vnd.RENKU-AppMarket") == 0)
+				continue;
+			if (be_roster->IsRunning(signature))
+				return BString(entry->row.name.c_str());
+		}
+		return BString();
+	}
+
+	void _Ask(bool settings)
+	{
+		const DiskEntry* entry = _Selected();
+		if (fScanning || fRemoving || entry == NULL
+				|| !(settings ? _CanDeleteSettings(entry) : _CanClear(entry)))
+			return;
+		BString running = _RunningApp(entry);
+		if (running.Length() > 0) {
+			BAlert* alert = new BAlert(T(kDiskWindowTitle),
+				TF(kDiskQuitFirst, running.String()).String(), T(kOKButton), NULL, NULL,
+				B_WIDTH_AS_USUAL, B_STOP_ALERT);
+			alert->Go(NULL);
+			return;
+		}
+		const std::vector<diskusage::PathSize>& paths = settings ? entry->settings
+			: entry->cache;
+		BString list;
+		for (size_t i = 0; i < paths.size(); i++) {
+			if (!paths[i].stats.exists)
+				continue;
+			if (list.Length() > 0)
+				list << "\n";
+			list << "\xe2\x80\xa2 ~/config/" << paths[i].relative.c_str() << "  "
+				<< SizeText(paths[i].stats.bytes);
+		}
+		long long bytes = settings ? entry->row.settingsBytes : entry->row.cacheBytes;
+		BString question = TF3(settings ? kDiskDeleteSettingsQuestion
+			: kDiskClearCacheQuestion, entry->row.name.c_str(), SizeText(bytes).String(),
+			list.String());
+		BAlert* alert = new BAlert(T(kDiskWindowTitle), question.String(),
+			T(kCancelButton), T(settings ? kDiskDeleteSettingsGo : kDiskClearCacheGo),
+			NULL, B_WIDTH_AS_USUAL, settings ? B_STOP_ALERT : B_WARNING_ALERT);
+		alert->SetShortcut(0, B_ESCAPE);
+		// Deleting settings takes a click on its own button: Enter cancels.
+		if (settings)
+			alert->SetDefaultButton(alert->ButtonAt(0));
+		BMessage* reply = new BMessage(settings ? kMsgDiskDeleteSettingsConfirm
+			: kMsgDiskClearCacheConfirm);
+		reply->AddString("name", entry->row.name.c_str());
+		alert->Go(new BInvoker(reply, this));
+	}
+
+	void _Remove(const BString& name, bool settings)
+	{
+		const DiskEntry* entry = _Find(name);
+		if (fScanning || fRemoving || entry == NULL
+				|| !(settings ? _CanDeleteSettings(entry) : _CanClear(entry)))
+			return;
+		// Started in the meantime?
+		BString running = _RunningApp(entry);
+		if (running.Length() > 0) {
+			BAlert* alert = new BAlert(T(kDiskWindowTitle),
+				TF(kDiskQuitFirst, running.String()).String(), T(kOKButton), NULL, NULL,
+				B_WIDTH_AS_USUAL, B_STOP_ALERT);
+			alert->Go(NULL);
+			return;
+		}
+		DiskRemoveJob* job = new DiskRemoveJob;
+		job->target = BMessenger(this);
+		job->name = name;
+		job->settings = settings;
+		// Only what LookUp gave, and only those of the kind asked for: a
+		// cache folder is emptied and kept, settings go entirely.
+		const std::vector<std::string>& relative = settings ? entry->paths.settings
+			: entry->paths.cache;
+		for (size_t i = 0; i < relative.size(); i++) {
+			if (!diskusage::IsSafeDataPath(relative[i]))
+				continue;
+			job->paths.push_back(diskusage::ResolveDataPath(fScan->configDir.String(),
+				relative[i]));
+			job->keepFolder.push_back(!settings);
+		}
+		thread_id thread = spawn_thread(DiskRemoveThreadFunc, "disk usage remove",
+			B_NORMAL_PRIORITY, job);
+		if (thread < 0) {
+			delete job;
+			return;
+		}
+		fRemoving = true;
+		_UpdateButtons();
+		resume_thread(thread);
+	}
+
+	void _AskUninstall()
+	{
+		const DiskEntry* entry = _Selected();
+		if (fScanning || fUninstalling || !_CanUninstall(entry))
+			return;
+		BString question = TF2(kDiskUninstallQuestion, entry->row.name.c_str(),
+			SizeText(entry->row.packageBytes).String());
+		BAlert* alert = new BAlert(T(kDiskWindowTitle), question.String(),
+			T(kCancelButton), T(kUninstall), NULL, B_WIDTH_AS_USUAL, B_WARNING_ALERT);
+		alert->SetShortcut(0, B_ESCAPE);
+		BMessage* reply = new BMessage(kMsgDiskUninstallConfirm);
+		reply->AddString("name", entry->row.name.c_str());
+		reply->AddBool("home", entry->row.home);
+		alert->Go(new BInvoker(reply, this));
+	}
+
+	void _Dump()
+	{
+		if (!fDump || fScan == NULL)
+			return;
+		printf("disk-dump: %s\n", fSummaryText.String());
+		printf("disk-dump: %s\n", fVolumes->Text());
+		printf("disk-dump: recent apps:%s\n", fScan->recent.String());
+		for (size_t i = 0; i < fScan->entries.size(); i++) {
+			const DiskEntry& entry = fScan->entries[i];
+			const diskusage::Row& row = entry.row;
+			const char* protection = row.protection == diskusage::kProtectedSystem
+				? "system" : row.protection == diskusage::kProtectedSelf ? "self"
+				: row.protection == diskusage::kProtectedNeededBySystem ? "needed by system"
+				: "removable";
+			printf("disk-dump: %-24s pkg %lld settings %lld cache %lld total %lld"
+				" | %s | %s%s%s%s | buttons: clear %d delete %d uninstall %d\n",
+				row.name.c_str(), row.packageBytes, row.settingsBytes, row.cacheBytes,
+				row.Total(), DiskLastUsedShort(row).String(), protection,
+				row.installed ? "" : ", not installed", row.home ? ", home" : "",
+				row.neededBy.empty() ? "" : (", needed by " + row.neededBy).c_str(),
+				_CanClear(&entry) ? 1 : 0, _CanDeleteSettings(&entry) ? 1 : 0,
+				_CanUninstall(&entry) ? 1 : 0);
+			for (size_t p = 0; p < entry.settings.size(); p++)
+				printf("disk-dump:     settings %s %s %lld\n", entry.settings[p].relative.c_str(),
+					entry.settings[p].stats.exists ? "exists" : "missing",
+					entry.settings[p].stats.bytes);
+			for (size_t p = 0; p < entry.cache.size(); p++)
+				printf("disk-dump:     cache %s %s %lld\n", entry.cache[p].relative.c_str(),
+					entry.cache[p].stats.exists ? "exists" : "missing",
+					entry.cache[p].stats.bytes);
+		}
+		fflush(stdout);
+	}
+
+	BMessenger fMarket;
+	StatusTextView* fSummary;
+	BTextView* fVolumes;
+	BListView* fList;
+	BTextView* fDetail;
+	BButton* fRefreshButton;
+	BButton* fClearButton;
+	BButton* fDeleteButton;
+	BButton* fUninstallButton;
+
+	DiskScan* fScan;
+	BString fSummaryText;
+	BString fResult;		// the last action's outcome, until a new scan or action
+	int32 fRun;
+	bool fScanning;
+	bool fRemoving;
+	bool fUninstalling;
+	bool fDump;
+};
+
+
 class AppMarketWindow : public BWindow {
 public:
 	AppMarketWindow()
@@ -5280,6 +6512,10 @@ public:
 			new BMessage(kMsgShowDoctor));
 		doctorItem->SetTarget(this);
 		fileMenu->AddItem(doctorItem);
+		BMenuItem* diskItem = new BMenuItem(T(kMenuDiskUsage),
+			new BMessage(kMsgShowDiskUsage));
+		diskItem->SetTarget(this);
+		fileMenu->AddItem(diskItem);
 		fileMenu->AddSeparatorItem();
 		BMenuItem* quitItem = new BMenuItem(T(kMenuQuit),
 			new BMessage(B_QUIT_REQUESTED), 'Q');
@@ -5467,6 +6703,50 @@ public:
 				HistoryWindow* window = new HistoryWindow(frame, BMessenger(this));
 				fHistoryWindow = BMessenger(window);
 				window->Show();
+				break;
+			}
+
+			case kMsgShowDiskUsage:
+			{
+				if (fDiskWindow.IsValid()) {
+					fDiskWindow.SendMessage(kMsgDiskActivate);
+					break;
+				}
+				BRect frame = Frame();
+				frame.OffsetBy(Px(80), Px(80));
+				frame.right = frame.left + Px(760);
+				frame.bottom = frame.top + Px(600);
+				DiskUsageWindow* window = new DiskUsageWindow(frame, BMessenger(this));
+				fDiskWindow = BMessenger(window);
+				window->Show();
+				break;
+			}
+
+			case kMsgDiskUninstallRequest:
+			{
+				// From the Disk usage window, which asked first. The same
+				// job as a row's Uninstall button (plan check included).
+				BString name;
+				bool home = false;
+				message->FindString("name", &name);
+				message->FindBool("home", &home);
+				if (name.Length() == 0
+						|| diskusage::ProtectionOf(name.String()) != diskusage::kRemovable)
+					break;
+				if (fOperationInProgress) {
+					BAlert* alert = new BAlert(T(kDiskWindowTitle), T(kDiskBusy),
+						T(kOKButton), NULL, NULL, B_WIDTH_AS_USUAL, B_INFO_ALERT);
+					alert->Go(NULL);
+					break;
+				}
+				BStringList names;
+				names.Add(name);
+				fDiskUninstall = name;
+				_StartJob(kJobUninstall, names, name, NULL, NULL, home);
+				BMessage state(kMsgDiskJobState);
+				state.AddBool("started", true);
+				state.AddString("name", name);
+				fDiskWindow.SendMessage(&state);
 				break;
 			}
 
@@ -5683,6 +6963,16 @@ public:
 				if (message->FindBool("history", &history) == B_OK && history
 						&& fHistoryWindow.IsValid())
 					fHistoryWindow.SendMessage(kMsgHistoryChanged);
+				if (fDiskUninstall.Length() > 0) {
+					bool success = false;
+					message->FindBool("success", &success);
+					BMessage state(kMsgDiskJobState);
+					state.AddBool("done", true);
+					state.AddBool("success", success);
+					state.AddString("name", fDiskUninstall);
+					fDiskWindow.SendMessage(&state);
+					fDiskUninstall = "";
+				}
 				break;
 			}
 
@@ -6604,8 +7894,10 @@ private:
 
 	// One pkgman transaction for `names`; `label` names it in the status
 	// line (a package name, or "3 packages").
+	// `home`: an uninstall of a package in ~/config/packages (pkgman -H).
 	void _StartJob(JobKind kind, const BStringList& names, const BString& label,
-		const BStringList* addRepos = NULL, const RevertTarget* revert = NULL)
+		const BStringList* addRepos = NULL, const RevertTarget* revert = NULL,
+		bool home = false)
 	{
 		fOperationInProgress = true;
 		PackageItem::sButtonsEnabled = false;
@@ -6632,6 +7924,7 @@ private:
 		job->target = BMessenger(this);
 		job->kind = kind;
 		job->names = names;
+		job->home = kind == kJobUninstall && home;
 		for (int32 i = 0; i < names.CountStrings(); i++) {
 			PackageItem* item = _FindPackage(names.StringAt(i));
 			if (kind == kJobRevert && revert != NULL) {
@@ -6864,6 +8157,10 @@ private:
 
 	BMessenger fHistoryWindow;
 	BMessenger fDoctorWindow;
+	BMessenger fDiskWindow;
+	// The package the Disk usage window asked to uninstall, while that job
+	// runs: the window hears when it is done.
+	BString fDiskUninstall;
 
 	// The bundles that apply here, as resolved by LoadBundles.
 	std::vector<Bundle> fBundles;

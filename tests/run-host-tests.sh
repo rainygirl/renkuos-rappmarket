@@ -10,7 +10,8 @@
 # window's reading of renku-doctor's output) against tests/fixtures/doctor/,
 # tests/bundles_test.cpp (Bundles.h, how the app resolves bundles.txt) and
 # tests/install_bundles_test.sh (install.sh's --bundle, with a stand-in
-# pkgman).
+# pkgman) and tests/diskusage_test.cpp (DiskUsage.h, the Disk usage
+# window's paths, sizes and rules, on a scratch tree).
 set -e
 REPO="${1:-arm64}"
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
@@ -24,6 +25,10 @@ c++ -std=c++98 -Wall -Wextra -o "$W/doctor_test" "$HERE/tests/doctor_test.cpp"
 c++ -std=c++98 -Wall -Wextra -o "$W/bundles_test" "$HERE/tests/bundles_test.cpp"
 "$W/bundles_test" "$HERE/bundles.txt"
 sh "$HERE/tests/install_bundles_test.sh"
+
+c++ -std=c++98 -Wall -Wextra -o "$W/diskusage_test" "$HERE/tests/diskusage_test.cpp"
+mkdir "$W/diskusage"
+"$W/diskusage_test" "$W/diskusage"
 
 mkdir "$W/files"
 curl -fsS -o "$W/files/SHA256SUMS" "$BASE/SHA256SUMS"

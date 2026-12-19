@@ -164,6 +164,56 @@ enum StringKey {
 	kDoctorIgnoreFailed,   // "Could not write %s." -- the keep file
 	kDoctorOutput,         // "Other output:"
 	kRepoNotice,           // "Notice from %s:" -- repo URL, above its signed notice
+	kMenuDiskUsage,  // "Disk usage..." menu item (File)
+	kDiskWindowTitle,
+	kDiskMeasuring,
+	kDiskSummary,  // "%s in all: packages %s, settings %s, cache %s" -- four sizes, in this order
+	kDiskFreeSpace,
+	kDiskVolume,  // "%s: %s free of %s" -- volume, free, capacity
+	kDiskColName,  // column headings
+	kDiskColFile,
+	kDiskColSettings,
+	kDiskColCache,
+	kDiskColLastUsed,
+	kDiskTagSystem,  // row tags
+	kDiskTagSelf,
+	kDiskTagHome,
+	kDiskTagLeftover,
+	kDiskUsedRecent,  // "recent #%d" -- Last used column
+	kDiskUsedData,  // "%s (data)" -- a date
+	kDiskUsedPackage,  // "%s (package)" -- a date
+	kDiskUsedUnknown,
+	kDiskSourceRecent,  // detail panel: where "last used" comes from
+	kDiskSourceDataToo,
+	kDiskSourceData,
+	kDiskSourcePackage,
+	kDiskSourceUnknown,
+	kDiskDetailFile,  // "Package file: %s (%s)" -- path, size
+	kDiskDetailSettings,  // "Settings (%s):" -- size
+	kDiskDetailCache,
+	kDiskDetailNotThere,
+	kDiskDetailUnknownData,
+	kDiskProtectedSystem,
+	kDiskProtectedSelf,
+	kDiskLeftoverNote,
+	kDiskInHome,
+	kDiskRefreshButton,
+	kDiskClearCacheButton,
+	kDiskDeleteSettingsButton,
+	kDiskUninstallButton,
+	kDiskClearCacheQuestion,  // "...%s (%s)?\n\n%s..." -- name, size, the paths
+	kDiskClearCacheGo,
+	kDiskDeleteSettingsQuestion,  // "...%s (%s)...\n\n%s..." -- name, size, the paths
+	kDiskDeleteSettingsGo,
+	kDiskUninstallQuestion,  // "Uninstall %s (%s)?..." -- name, size
+	kDiskQuitFirst,
+	kDiskDeleted,  // "%s: deleted %s." -- name, size
+	kDiskDeleteFailed,
+	kDiskBusy,
+	kDiskUninstalling,
+	kDiskSelectHint,
+	kDiskNeededBySystem,
+	kDiskNeededBy,  // "Needed by %s..." -- package names
 	kStringCount
 };
 
@@ -322,6 +372,56 @@ static const char* kTable[kStringCount][6] = {
 	/* kDoctorIgnoreFailed  */ {"Could not write %s.", "%s에 쓸 수 없습니다.", "%s に書き込めませんでした。", "Impossibile scrivere %s.", "Impossible d'écrire %s.", "No se pudo escribir %s."},
 	/* kDoctorOutput        */ {"Other output:", "기타 출력:", "その他の出力:", "Altro output:", "Autre sortie :", "Otra salida:"},
 	/* kRepoNotice          */ {"Notice from %s (signed by the repository):", "%s의 공지 (저장소 서명 확인됨):", "%s からのお知らせ (リポジトリの署名で確認済み):", "Avviso da %s (firmato dal repository):", "Avis de %s (signé par le dépôt) :", "Aviso de %s (firmado por el repositorio):"},
+	/* kMenuDiskUsage       */ {"Disk usage...", "디스크 사용량...", "ディスク使用量...", "Uso del disco...", "Utilisation du disque...", "Uso del disco..."},
+	/* kDiskWindowTitle     */ {"Disk usage", "디스크 사용량", "ディスク使用量", "Uso del disco", "Utilisation du disque", "Uso del disco"},
+	/* kDiskMeasuring       */ {"Measuring installed packages and their data...", "설치된 패키지와 데이터 크기를 재는 중...", "インストール済みパッケージとそのデータを測定中...", "Misurazione dei pacchetti installati e dei loro dati...", "Mesure des paquets installés et de leurs données...", "Midiendo los paquetes instalados y sus datos..."},
+	/* kDiskSummary         */ {"%s in all: packages %s, settings %s, cache %s", "모두 %s: 패키지 %s, 설정 %s, 캐시 %s", "合計 %s: パッケージ %s、設定 %s、キャッシュ %s", "In tutto %s: pacchetti %s, impostazioni %s, cache %s", "En tout %s : paquets %s, réglages %s, cache %s", "En total %s: paquetes %s, ajustes %s, caché %s"},
+	/* kDiskFreeSpace       */ {"Free space:", "남은 공간:", "空き容量:", "Spazio libero:", "Espace libre :", "Espacio libre:"},
+	/* kDiskVolume          */ {"%s: %s free of %s", "%s: %s 남음 (전체 %s)", "%s: 空き %s (全体 %s)", "%s: %s liberi su %s", "%s : %s libres sur %s", "%s: %s libres de %s"},
+	/* kDiskColName         */ {"Package", "패키지", "パッケージ", "Pacchetto", "Paquet", "Paquete"},
+	/* kDiskColFile         */ {"Package file", "패키지 파일", "パッケージファイル", "File pacchetto", "Fichier paquet", "Archivo"},
+	/* kDiskColSettings     */ {"Settings", "설정", "設定", "Impostazioni", "Réglages", "Ajustes"},
+	/* kDiskColCache        */ {"Cache", "캐시", "キャッシュ", "Cache", "Cache", "Caché"},
+	/* kDiskColLastUsed     */ {"Last used", "마지막 사용", "最終使用", "Ultimo uso", "Dernière utilisation", "Último uso"},
+	/* kDiskTagSystem       */ {"system", "시스템", "システム", "sistema", "système", "sistema"},
+	/* kDiskTagSelf         */ {"this app", "이 앱", "このアプリ", "questa app", "cette app", "esta app"},
+	/* kDiskTagHome         */ {"user", "사용자", "ユーザー", "utente", "utilisateur", "usuario"},
+	/* kDiskTagLeftover     */ {"not installed", "설치 안 됨", "未インストール", "non installato", "non installé", "no instalado"},
+	/* kDiskUsedRecent      */ {"recent #%d", "최근 %d번째", "最近 %d番目", "recente n. %d", "récent n° %d", "reciente n.º %d"},
+	/* kDiskUsedData        */ {"%s (data)", "%s (데이터)", "%s (データ)", "%s (dati)", "%s (données)", "%s (datos)"},
+	/* kDiskUsedPackage     */ {"%s (package)", "%s (패키지)", "%s (パッケージ)", "%s (pacchetto)", "%s (paquet)", "%s (paquete)"},
+	/* kDiskUsedUnknown     */ {"unknown", "알 수 없음", "不明", "sconosciuto", "inconnu", "desconocido"},
+	/* kDiskSourceRecent    */ {"Last used: number %d in the recent applications list (the registrar keeps an order, no times).", "마지막 사용: 최근 실행한 앱 목록의 %d번째 (registrar는 순서만 기록하고 시각은 기록하지 않습니다).", "最終使用: 最近使ったアプリの一覧で%d番目 (registrar は順番だけを記録し、時刻は記録しません)。", "Ultimo uso: n. %d nell'elenco delle applicazioni recenti (il registrar tiene l'ordine, non gli orari).", "Dernière utilisation : n° %d dans la liste des applications récentes (le registrar garde l'ordre, pas les heures).", "Último uso: n.º %d en la lista de aplicaciones recientes (el registrar guarda el orden, no las horas)."},
+	/* kDiskSourceDataToo   */ {"Its settings or cache last changed on %s.", "설정이나 캐시가 마지막으로 바뀐 날: %s.", "設定かキャッシュの最終変更日: %s。", "Impostazioni o cache modificate l'ultima volta il %s.", "Réglages ou cache modifiés pour la dernière fois le %s.", "Sus ajustes o caché cambiaron por última vez el %s."},
+	/* kDiskSourceData      */ {"Last used: not in the recent applications list; its settings or cache last changed on %s.", "마지막 사용: 최근 실행한 앱 목록에 없습니다. 설정이나 캐시가 마지막으로 바뀐 날: %s.", "最終使用: 最近使ったアプリの一覧にはありません。設定かキャッシュの最終変更日: %s。", "Ultimo uso: non è nell'elenco delle applicazioni recenti; impostazioni o cache modificate l'ultima volta il %s.", "Dernière utilisation : absente de la liste des applications récentes ; réglages ou cache modifiés pour la dernière fois le %s.", "Último uso: no está en la lista de aplicaciones recientes; sus ajustes o caché cambiaron por última vez el %s."},
+	/* kDiskSourcePackage   */ {"Last used: unknown (not in the recent applications list, no known settings); the package file was installed or updated on %s.", "마지막 사용: 알 수 없음 (최근 실행한 앱 목록에 없고 알려진 설정도 없음). 패키지 파일을 설치하거나 업데이트한 날: %s.", "最終使用: 不明 (最近使ったアプリの一覧になく、既知の設定もありません)。パッケージファイルのインストールまたは更新日: %s。", "Ultimo uso: sconosciuto (non è tra le applicazioni recenti, nessuna impostazione nota); file del pacchetto installato o aggiornato il %s.", "Dernière utilisation : inconnue (absente des applications récentes, aucun réglage connu) ; fichier du paquet installé ou mis à jour le %s.", "Último uso: desconocido (no está entre las aplicaciones recientes ni tiene ajustes conocidos); archivo del paquete instalado o actualizado el %s."},
+	/* kDiskSourceUnknown   */ {"Last used: unknown.", "마지막 사용: 알 수 없음.", "最終使用: 不明。", "Ultimo uso: sconosciuto.", "Dernière utilisation : inconnue.", "Último uso: desconocido."},
+	/* kDiskDetailFile      */ {"Package file: %s (%s)", "패키지 파일: %s (%s)", "パッケージファイル: %s (%s)", "File del pacchetto: %s (%s)", "Fichier du paquet : %s (%s)", "Archivo del paquete: %s (%s)"},
+	/* kDiskDetailSettings  */ {"Settings (%s):", "설정 (%s):", "設定 (%s):", "Impostazioni (%s):", "Réglages (%s) :", "Ajustes (%s):"},
+	/* kDiskDetailCache     */ {"Cache (%s):", "캐시 (%s):", "キャッシュ (%s):", "Cache (%s):", "Cache (%s) :", "Caché (%s):"},
+	/* kDiskDetailNotThere  */ {"not there", "없음", "なし", "assente", "absent", "no existe"},
+	/* kDiskDetailUnknownData */ {"No settings or cache paths are known for this package. Only paths an app's own code is known to write are counted; nothing is guessed from its name.", "이 패키지의 설정이나 캐시 경로는 알려져 있지 않습니다. 앱 코드가 실제로 쓰는 것으로 확인된 경로만 셉니다. 이름으로 추측하지 않습니다.", "このパッケージの設定やキャッシュの場所は分かっていません。アプリのコードが書き込むと確認できた場所だけを数え、名前から推測はしません。", "Per questo pacchetto non si conoscono percorsi di impostazioni o cache. Si contano solo i percorsi che il codice dell'app scrive di sicuro; niente viene dedotto dal nome.", "Aucun emplacement de réglages ou de cache n'est connu pour ce paquet. Seuls les emplacements que le code de l'app écrit de façon avérée sont comptés ; rien n'est deviné d'après le nom.", "No se conocen rutas de ajustes ni de caché para este paquete. Solo se cuentan las rutas que el propio código de la app escribe con seguridad; nada se deduce del nombre."},
+	/* kDiskProtectedSystem */ {"A system package: it cannot be removed here.", "시스템 패키지: 여기서 제거할 수 없습니다.", "システムパッケージ: ここでは削除できません。", "Pacchetto di sistema: non si può rimuovere da qui.", "Paquet système : impossible de le supprimer ici.", "Paquete del sistema: no se puede quitar desde aquí."},
+	/* kDiskProtectedSelf   */ {"R AppMarket itself: it does not remove itself or its own settings.", "R AppMarket 자신: 자기 자신이나 자신의 설정은 지우지 않습니다.", "R AppMarket 自身: 自分自身や自分の設定は削除しません。", "R AppMarket stesso: non rimuove sé stesso né le proprie impostazioni.", "R AppMarket lui-même : il ne se supprime pas, ni ses propres réglages.", "El propio R AppMarket: no se quita a sí mismo ni sus ajustes."},
+	/* kDiskLeftoverNote    */ {"Not installed: this is what it left behind.", "설치되어 있지 않음: 제거 후 남은 데이터입니다.", "インストールされていません: 削除後に残ったデータです。", "Non installato: è ciò che ha lasciato.", "Non installé : ce sont les données qu'il a laissées.", "No instalado: son los datos que dejó."},
+	/* kDiskInHome          */ {"In ~/config/packages (installed for this user).", "~/config/packages에 있음 (이 사용자용으로 설치됨).", "~/config/packages にあります (このユーザー用にインストール)。", "In ~/config/packages (installato per questo utente).", "Dans ~/config/packages (installé pour cet utilisateur).", "En ~/config/packages (instalado para este usuario)."},
+	/* kDiskRefreshButton   */ {"Measure again", "다시 재기", "再測定", "Misura di nuovo", "Mesurer à nouveau", "Medir de nuevo"},
+	/* kDiskClearCacheButton */ {"Clear cache...", "캐시 비우기...", "キャッシュを消去...", "Svuota cache...", "Vider le cache...", "Vaciar caché..."},
+	/* kDiskDeleteSettingsButton */ {"Delete settings...", "설정 삭제...", "設定を削除...", "Elimina impostazioni...", "Supprimer les réglages...", "Borrar ajustes..."},
+	/* kDiskUninstallButton */ {"Uninstall...", "제거...", "アンインストール...", "Disinstalla...", "Désinstaller...", "Desinstalar..."},
+	/* kDiskClearCacheQuestion */ {"Clear the cache of %s (%s)?\n\n%s\n\nOnly these cache files are deleted; its settings stay. The app downloads or makes them again as it needs them.", "%s의 캐시(%s)를 비울까요?\n\n%s\n\n이 캐시 파일만 지우며 설정은 그대로 둡니다. 앱이 필요할 때 다시 내려받거나 만듭니다.", "%s のキャッシュ (%s) を消去しますか?\n\n%s\n\n削除するのはこれらのキャッシュファイルだけで、設定はそのままです。アプリが必要に応じて再びダウンロードまたは作成します。", "Svuotare la cache di %s (%s)?\n\n%s\n\nVengono eliminati solo questi file di cache; le impostazioni restano. L'app li scarica o li ricrea quando servono.", "Vider le cache de %s (%s) ?\n\n%s\n\nSeuls ces fichiers de cache sont supprimés ; ses réglages restent. L'app les télécharge ou les recrée au besoin.", "¿Vaciar la caché de %s (%s)?\n\n%s\n\nSolo se borran estos archivos de caché; sus ajustes se quedan. La app los vuelve a descargar o crear cuando los necesita."},
+	/* kDiskClearCacheGo    */ {"Clear cache", "캐시 비우기", "キャッシュを消去", "Svuota cache", "Vider le cache", "Vaciar caché"},
+	/* kDiskDeleteSettingsQuestion */ {"Delete the settings of %s (%s) for good?\n\n%s\n\nThis deletes its preferences and whatever else it keeps there: accounts, logins, notes, history. Nothing is moved to a backup, and it cannot be undone.", "%s의 설정(%s)을 완전히 삭제할까요?\n\n%s\n\n환경설정과 그 안에 보관한 모든 것(계정, 로그인, 메모, 기록)을 지웁니다. 백업으로 옮기지 않으며 되돌릴 수 없습니다.", "%s の設定 (%s) を完全に削除しますか?\n\n%s\n\n環境設定と、そこに保存されているもの (アカウント、ログイン、メモ、履歴) をすべて削除します。バックアップには移さず、元に戻せません。", "Eliminare definitivamente le impostazioni di %s (%s)?\n\n%s\n\nVengono eliminate le preferenze e tutto ciò che vi conserva: account, accessi, note, cronologia. Niente viene spostato in un backup e non si può annullare.", "Supprimer définitivement les réglages de %s (%s) ?\n\n%s\n\nCela supprime ses préférences et tout ce qu'il y garde : comptes, connexions, notes, historique. Rien n'est déplacé dans une sauvegarde et c'est irréversible.", "¿Borrar para siempre los ajustes de %s (%s)?\n\n%s\n\nSe borran sus preferencias y todo lo que guarda allí: cuentas, inicios de sesión, notas, historial. No se mueve nada a una copia y no se puede deshacer."},
+	/* kDiskDeleteSettingsGo */ {"Delete settings", "설정 삭제", "設定を削除", "Elimina impostazioni", "Supprimer les réglages", "Borrar ajustes"},
+	/* kDiskUninstallQuestion */ {"Uninstall %s (%s)?\n\npkgman removes it, after the same plan check as Uninstall in the main window; progress shows there. Its settings and cache stay on the disk: Clear cache... and Delete settings... remove them, each on its own.", "%s(%s)을(를) 제거할까요?\n\n메인 창의 제거 버튼과 같은 계획 검사를 거친 뒤 pkgman이 제거하며, 진행 상황은 메인 창에 나옵니다. 설정과 캐시는 디스크에 남습니다. [캐시 비우기...]와 [설정 삭제...]로 따로 지울 수 있습니다.", "%s (%s) をアンインストールしますか?\n\nメインウィンドウのアンインストールと同じ計画チェックの後、pkgman が削除します。進行状況はメインウィンドウに表示されます。設定とキャッシュはディスクに残ります。「キャッシュを消去...」と「設定を削除...」でそれぞれ削除できます。", "Disinstallare %s (%s)?\n\nLo rimuove pkgman, dopo lo stesso controllo del piano di Disinstalla nella finestra principale, dove compare l'avanzamento. Impostazioni e cache restano sul disco: Svuota cache... ed Elimina impostazioni... le rimuovono, ciascuno a parte.", "Désinstaller %s (%s) ?\n\npkgman le supprime, après la même vérification du plan que Désinstaller dans la fenêtre principale, où s'affiche la progression. Ses réglages et son cache restent sur le disque : Vider le cache... et Supprimer les réglages... les suppriment, chacun séparément.", "¿Desinstalar %s (%s)?\n\nLo quita pkgman, tras la misma comprobación del plan que Desinstalar en la ventana principal, donde se ve el progreso. Sus ajustes y su caché se quedan en el disco: Vaciar caché... y Borrar ajustes... los quitan, cada uno por separado."},
+	/* kDiskQuitFirst       */ {"%s is running. Quit it first, then try again.", "%s이(가) 실행 중입니다. 먼저 종료한 뒤 다시 시도하세요.", "%s が実行中です。先に終了してから、もう一度試してください。", "%s è in esecuzione. Chiudilo prima, poi riprova.", "%s est en cours d'exécution. Quittez-le d'abord, puis réessayez.", "%s se está ejecutando. Ciérralo primero y vuelve a intentarlo."},
+	/* kDiskDeleted         */ {"%s: deleted %s.", "%s: %s 삭제함.", "%s: %s を削除しました。", "%s: eliminati %s.", "%s : %s supprimés.", "%s: borrados %s."},
+	/* kDiskDeleteFailed    */ {"Some items could not be deleted:\n%s", "일부 항목을 지우지 못했습니다:\n%s", "一部の項目を削除できませんでした:\n%s", "Alcuni elementi non sono stati eliminati:\n%s", "Certains éléments n'ont pas pu être supprimés :\n%s", "No se pudieron borrar algunos elementos:\n%s"},
+	/* kDiskBusy            */ {"R AppMarket is already installing or removing something. Try again when it has finished.", "R AppMarket이 이미 다른 설치나 제거를 하고 있습니다. 끝난 뒤 다시 시도하세요.", "R AppMarket は別のインストールまたは削除を実行中です。終わってからもう一度試してください。", "R AppMarket sta già installando o rimuovendo qualcosa. Riprova quando ha finito.", "R AppMarket installe ou supprime déjà quelque chose. Réessayez quand ce sera terminé.", "R AppMarket ya está instalando o quitando algo. Vuelve a intentarlo cuando termine."},
+	/* kDiskUninstalling    */ {"Uninstalling %s... (progress in the main window)", "%s 제거 중... (진행 상황은 메인 창에)", "%s をアンインストール中... (進行状況はメインウィンドウに)", "Disinstallazione di %s... (avanzamento nella finestra principale)", "Désinstallation de %s... (progression dans la fenêtre principale)", "Desinstalando %s... (progreso en la ventana principal)"},
+	/* kDiskSelectHint      */ {"Select a package to see where its space goes. Only settings and cache paths known to belong to an app are counted.", "패키지를 선택하면 공간을 어디에 쓰는지 보여 줍니다. 앱의 것으로 확인된 설정과 캐시 경로만 셉니다.", "パッケージを選ぶと、容量の内訳が表示されます。アプリのものと確認できた設定とキャッシュの場所だけを数えます。", "Seleziona un pacchetto per vedere dove va il suo spazio. Si contano solo i percorsi di impostazioni e cache che appartengono di sicuro a un'app.", "Sélectionnez un paquet pour voir où va son espace. Seuls les emplacements de réglages et de cache qui appartiennent à coup sûr à une app sont comptés.", "Selecciona un paquete para ver en qué se va su espacio. Solo se cuentan las rutas de ajustes y caché que pertenecen con seguridad a una app."},
+	/* kDiskNeededBySystem  */ {"Needed by the system packages: it cannot be removed here.", "시스템 패키지가 필요로 하는 패키지: 여기서 제거할 수 없습니다.", "システムパッケージが必要とするパッケージ: ここでは削除できません。", "Serve ai pacchetti di sistema: non si può rimuovere da qui.", "Requis par les paquets système : impossible de le supprimer ici.", "Lo necesitan los paquetes del sistema: no se puede quitar desde aquí."},
+	/* kDiskNeededBy        */ {"Needed by %s: uninstalling it would remove them too, so uninstall those first.", "%s이(가) 이 패키지를 필요로 합니다. 제거하면 그것들도 함께 지워지므로 먼저 그것들을 제거하세요.", "%s がこのパッケージを必要としています。削除するとそれらも一緒に消えるため、先にそれらをアンインストールしてください。", "Serve a %s: disinstallarlo rimuoverebbe anche quelli, quindi disinstalla prima quelli.", "Requis par %s : le désinstaller les supprimerait aussi, désinstallez-les donc d'abord.", "Lo necesita %s: desinstalarlo los quitaría también, así que desinstálalos primero."},
 };
 
 static const char* kLanguageCodes[6] = {"en", "ko", "ja", "it", "fr", "es"};
