@@ -7575,7 +7575,7 @@ private:
 		}
 		// After a job the status line keeps saying how it went.
 		BString status(fStatus->Text());
-		_RebuildVisibleList();
+		_RebuildVisibleList(true);
 		if (!refreshed)
 			fStatus->SetText(status.String());
 
@@ -7670,8 +7670,14 @@ private:
 	// BListView all of them at once when only the first couple of screens'
 	// worth could ever be seen without scrolling past what the search was
 	// narrowing down in the first place.
-	void _RebuildVisibleList()
+	//
+	// keepScroll: the same rows again with new states (after a job, or the
+	// installed-package scan) -- the list stays where it was scrolled to,
+	// instead of going back to the top as emptying and refilling the
+	// BListView does. A new filter, search or sort starts from the top.
+	void _RebuildVisibleList(bool keepScroll = false)
 	{
+		float scrollTop = fListView->Bounds().top;
 		BMenuItem* marked = fFilterMenu->FindMarked();
 		BString filterRepo = marked != NULL ? marked->Label() : "";
 		bool showAll = marked == NULL || filterRepo == T(kFilterAllRepos);
@@ -7713,6 +7719,15 @@ private:
 		}
 		if (selected != NULL && fListView->HasItem(selected))
 			fListView->Select(fListView->IndexOf(selected));
+		if (keepScroll && scrollTop > 0) {
+			int32 count = fListView->CountItems();
+			float bottom = count > 0 ? fListView->ItemFrame(count - 1).bottom : 0;
+			float maxTop = bottom - fListView->Bounds().Height();
+			if (scrollTop > maxTop)
+				scrollTop = maxTop;
+			if (scrollTop > 0)
+				fListView->ScrollTo(0, scrollTop);
+		}
 
 		// A running job's own status line stays until it finishes.
 		if (fOperationInProgress)

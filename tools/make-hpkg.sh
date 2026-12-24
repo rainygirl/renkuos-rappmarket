@@ -74,9 +74,8 @@ COPYFILE_DISABLE=1 tar --no-xattrs --no-mac-metadata -cf - -C "$D" . \
 # package (1.2.6-1 had a Be-symlink type on README files, an ELF type on
 # bundles.txt and a localized name on data/deskbar). So the tool runs with a
 # private copy of its libraries whose emulation uses an empty directory of
-# this run: the package carries no file attributes (the program's signature,
-# name and icon are its resources), and the shared database is neither read
-# nor changed. The path in the library is replaced by one of the same length.
+# this run: only the program's attributes, given below, go into the
+# package, and the shared database is neither read nor changed. The path in the library is replaced by one of the same length.
 LIBDIR="$(dirname "$PACKAGE_TOOL")/../../../../lib"
 docker exec -i "$CONTAINER" sh -s "$LIBDIR" "$REMOTE" <<'EOS'
 set -e
@@ -94,10 +93,20 @@ COMPRESSION=
 docker exec "$CONTAINER" sh -c "
 	set -e
 	export LD_LIBRARY_PATH='$REMOTE/lib'
-	cd '$REMOTE/root' && '$PACKAGE_TOOL' create -q $COMPRESSION '../$FILE'
-	if '$PACKAGE_TOOL' list -a '../$FILE' | grep -q '^ *<'; then
-		echo 'the package has file attributes:' >&2
-		'$PACKAGE_TOOL' list -a '../$FILE' | grep -B1 '^ *<' >&2; exit 1
-	fi"
+	T=\$(dirname '$PACKAGE_TOOL')/..
+	cd '$REMOTE/root'
+	# What mimeset does on RenkuOS: the program's resources as attributes,
+	# and BEOS:TYPE. Without BEOS:TYPE Tracker and Deskbar show the generic
+	# program icon (1.2.7-1 and earlier).
+	\$T/resattr/resattr -O -o 'apps/R AppMarket' 'apps/R AppMarket'
+	\$T/settype -t application/x-vnd.Be-elfexecutable 'apps/R AppMarket'
+	'$PACKAGE_TOOL' create -q $COMPRESSION '../$FILE'
+	others=\$('$PACKAGE_TOOL' list -a '../$FILE' | grep -B1 '^ *<' | grep -v '^ *<' | grep -v '^--' | grep -v '^  R AppMarket  *[0-9]' || true)
+	if [ -n \"\$others\" ]; then
+		echo 'files other than the program have attributes:' >&2
+		echo \"\$others\" >&2; exit 1
+	fi
+	'$PACKAGE_TOOL' list -a '../$FILE' | grep -q 'BEOS:TYPE' \
+		|| { echo 'the program has no BEOS:TYPE' >&2; exit 1; }"
 docker cp "$CONTAINER:$REMOTE/$FILE" "$HERE/dist/$FILE"
 echo "$HERE/dist/$FILE"
