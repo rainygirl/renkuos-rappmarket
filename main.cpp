@@ -5407,8 +5407,9 @@ CollectVolumes(std::vector<DiskVolume>* volumes)
 		if (fs_stat_dev(device, &info) != 0)
 			continue;
 		long long capacity = (long long)info.total_blocks * info.block_size;
-		if (!diskusage::ShowVolume(info.fsh_name,
-				(info.flags & B_FS_IS_PERSISTENT) != 0, capacity))
+		if (!diskusage::ShowVolume(info.fsh_name, info.device_name,
+				(info.flags & B_FS_IS_PERSISTENT) != 0,
+				(info.flags & B_FS_IS_SHARED) != 0, capacity))
 			continue;
 		DiskVolume volume;
 		volume.name = info.volume_name[0] != '\0' ? info.volume_name : info.device_name;

@@ -867,16 +867,31 @@ FormatDate(long long time)
 
 // --- volumes ------------------------------------------------------------------
 
-// Whether a mounted volume belongs in the free space line: a persistent
-// file system with room in it -- not packagefs (the installed packages'
-// view of the volume they live on), devfs, rootfs and the like.
+// Whether a mounted volume belongs in the free space line: a local,
+// persistent file system with room in it -- not packagefs (the installed
+// packages' view of the volume they live on), devfs, rootfs and the like,
+// and not a network volume. Those have no size of their own: R SMB's says
+// no blocks since 0.7.1 but said UINT32_MAX blocks (16 TiB) before, and
+// other userlandfs (FUSE) volumes report whatever their statfs does. So a
+// volume is left out when it is marked shared (B_FS_IS_SHARED), is a
+// network file system, or is a userlandfs volume without a disk device.
 inline bool
-ShowVolume(const std::string& fsName, bool persistent, long long capacity)
+ShowVolume(const std::string& fsName, const std::string& deviceName,
+	bool persistent, bool shared, long long capacity)
 {
-	if (!persistent || capacity <= 0)
+	if (!persistent || shared || capacity <= 0)
 		return false;
-	return fsName != "packagefs" && fsName != "devfs" && fsName != "rootfs"
-		&& fsName != "bindfs" && fsName != "pipefs";
+	static const char* const kSkipped[] = {
+		"packagefs", "devfs", "rootfs", "bindfs", "pipefs",
+		"nfs", "nfs4", "cifs", "smb", "smbfs", "rsmb", "fuse", "sshfs"
+	};
+	for (size_t i = 0; i < sizeof(kSkipped) / sizeof(kSkipped[0]); i++) {
+		if (fsName == kSkipped[i])
+			return false;
+	}
+	if (fsName == "userlandfs" && deviceName.substr(0, 5) != "/dev/")
+		return false;
+	return true;
 }
 
 } // namespace diskusage

@@ -398,11 +398,21 @@ TestFormatAndSort()
 	Check(rows[3].name == "small", "sort: smallest last");
 	Check(rows[0].Total() == 510, "row total");
 
-	Check(ShowVolume("bfs", true, 1000), "bfs shown");
-	Check(!ShowVolume("packagefs", true, 1000), "packagefs not");
-	Check(!ShowVolume("devfs", true, 1000), "devfs not");
-	Check(!ShowVolume("bfs", false, 1000), "non-persistent not");
-	Check(!ShowVolume("iso9660", true, 0), "no capacity, not");
+	const long long k16TiB = 4294967295LL * 4096;
+	Check(ShowVolume("bfs", "/dev/disk/scsi/0/0/0/0", true, false, 1000), "bfs shown");
+	Check(!ShowVolume("packagefs", "", true, false, 1000), "packagefs not");
+	Check(!ShowVolume("devfs", "", true, false, 1000), "devfs not");
+	Check(!ShowVolume("bfs", "/dev/disk/x", false, false, 1000), "non-persistent not");
+	Check(!ShowVolume("iso9660", "/dev/disk/atapi/0/0/raw", true, false, 0), "no capacity, not");
+	// R SMB up to 0.7.0: shared, userlandfs, no device, UINT32_MAX blocks.
+	Check(!ShowVolume("userlandfs", "", true, true, k16TiB), "R SMB 0.7.0 not");
+	// R SMB 0.7.1: no blocks.
+	Check(!ShowVolume("userlandfs", "", true, true, 0), "R SMB 0.7.1 not");
+	Check(!ShowVolume("bfs", "/dev/disk/x", true, true, 1000), "shared not");
+	Check(!ShowVolume("userlandfs", "", true, false, k16TiB), "FUSE without a device not");
+	Check(!ShowVolume("nfs4", "server:/export", true, false, 1000), "nfs4 not");
+	Check(ShowVolume("userlandfs", "/dev/disk/usb/0/0/0", true, false, 1000), "FUSE on a disk shown");
+	Check(ShowVolume("fat", "/dev/disk/usb/0/0/raw", true, false, 1000), "fat shown");
 }
 
 
