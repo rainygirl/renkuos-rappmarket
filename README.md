@@ -10,6 +10,8 @@ R AppMarket lets you browse and install every app in each repository it knows ab
 
 Installed packages that have a newer version in a repository are marked **update**, with both versions under the name. **Show: Updates** lists only those; a row's **Update** button updates that package, **Update all** updates every one of them in one `pkgman update`. The list is checked against the repositories (`pkgman refresh`) when R AppMarket starts, and again with **Repos > Check for Updates**. When the repository publishes a changelog for the package (see [Repository format](#repository-format)), the description lists what is new since the installed version.
 
+After an update or a revert, R AppMarket points the package's Desktop icons at where the app now is: an icon links to the app's path, and an update can move the app or leave Tracker showing the old link as broken. Each icon keeps its name and its place on the Desktop.
+
 ## Safety
 
 - **Signed repository.** Before it installs or updates anything, R AppMarket downloads `SHA256SUMS` and `SHA256SUMS.sig` from each pkgman.rainygirl.com repository, checks the Ed25519 signature with the key built into the app, and makes sure the package index pkgman will use is the signed one (pkgman checks every package it downloads against that index). A package file R AppMarket downloads itself is checked against the list directly. If anything does not match, nothing is installed. The result shows at the bottom of the window. The key's SHA-256 fingerprint (of its DER form) is

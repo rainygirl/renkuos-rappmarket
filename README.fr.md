@@ -10,6 +10,8 @@ R AppMarket vous permet de parcourir et d'installer toutes les applications de c
 
 Les paquets installés dont un dépôt propose une version plus récente sont marqués **mise à jour**, avec les deux versions sous le nom. **Afficher : Mises à jour** ne liste qu'eux ; le bouton **Mettre à jour** d'une ligne met à jour ce paquet, **Tout mettre à jour** les met tous à jour en un seul `pkgman update`. Les dépôts sont vérifiés (`pkgman refresh`) au lancement de R AppMarket, et de nouveau avec **Dépôts > Rechercher des mises à jour**. Si le dépôt publie le journal des modifications du paquet (voir [Format du dépôt](#format-du-dépôt)), la description indique les nouveautés depuis la version installée.
 
+Après une mise à jour ou un retour en arrière, R AppMarket fait pointer les icônes du Bureau du paquet vers l'emplacement actuel de l'application : une icône est un lien vers le chemin de l'application, et une mise à jour peut déplacer l'application ou laisser Tracker afficher l'ancien lien comme cassé. Chaque icône garde son nom et sa place sur le Bureau.
+
 ## Sécurité
 
 - **Dépôt signé.** Avant d'installer ou de mettre à jour quoi que ce soit, R AppMarket télécharge `SHA256SUMS` et `SHA256SUMS.sig` depuis chaque dépôt de pkgman.rainygirl.com, vérifie la signature Ed25519 avec la clé intégrée à l'application et s'assure que l'index des paquets que pkgman utilisera est bien celui qui est signé (pkgman vérifie chaque paquet qu'il télécharge avec cet index). Un fichier de paquet que R AppMarket télécharge lui-même est comparé directement à la liste. Si quelque chose ne correspond pas, rien n'est installé. Le résultat s'affiche en bas de la fenêtre. L'empreinte SHA-256 de la clé (de sa forme DER) est

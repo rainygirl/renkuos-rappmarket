@@ -39,6 +39,7 @@
 #include <Roster.h>
 #include <ScrollView.h>
 #include <String.h>
+#include <SymLink.h>
 #include <StringView.h>
 #include <TextControl.h>
 #include <TextView.h>
@@ -48,6 +49,7 @@
 
 #include <OS.h>
 #include <fs_info.h>
+#include <fs_attr.h>
 #include <StringList.h>
 #include <package/PackageInfo.h>
 #include <package/PackageInfoSet.h>
@@ -2713,21 +2715,24 @@ RunCapturedStreaming(const char* command, const BMessenger& target,
 	return result;
 }
 
-// After a successful install (never offered on uninstall), resolves the
-// package's own Desktop-worthy target and asks -- synchronously, from
-// this background job thread, the same way R InstallWizard asks its own
-// post-install question from its own job thread rather than the window's
-// -- whether to add it to the Desktop. Mirrors R InstallWizard's
-// post-install step (see its AGENTS.md/PackageTools.cpp LaunchTargets),
-// minus the system/home choice (R AppMarket only ever installs
-// system-wide) and the multi-entry list (every R* package here is a
-// single app, not a bundle).
-static void
-OfferDesktopIcon(const BString& name)
+// The Desktop-worthy target of an installed package under base
+// (/boot/system or /boot/home/config): the target of its Deskbar entry, else
+// its main apps/ binary. displayName is the name for a Desktop link;
+// packagePaths, when given, gets every path of the package under apps/ and
+// data/deskbar/menu/.
+static bool
+ResolveDesktopTarget(const BString& name, const char* base,
+	BString* displayName_, BString* targetPath_, BStringList* packagePaths)
 {
-	BDirectory dir(kPackagesDir);
+	BString& displayName = *displayName_;
+	BString& targetPath = *targetPath_;
+	displayName = "";
+	targetPath = "";
+	BString packagesDir(base);
+	packagesDir << "/packages";
+	BDirectory dir(packagesDir.String());
 	if (dir.InitCheck() != B_OK)
-		return;
+		return false;
 
 	BString prefix(name);
 	prefix << "-";
@@ -2744,17 +2749,14 @@ OfferDesktopIcon(const BString& name)
 		}
 	}
 	if (hpkgName.Length() == 0)
-		return;
+		return false;
 
-	BString hpkgPath(kPackagesDir);
+	BString hpkgPath(packagesDir);
 	hpkgPath << "/" << hpkgName;
 
 	BString listCmd("package list -p '");
 	listCmd << hpkgPath << "' 2>/dev/null";
 	BString listing = RunCaptured(listCmd.String());
-
-	BString displayName;
-	BString targetPath;
 
 	// A data/deskbar/menu/... entry is what the package itself chose to
 	// show -- always installed as a real symlink, so what it resolves to
@@ -2766,7 +2768,8 @@ OfferDesktopIcon(const BString& name)
 		BString line(p, (int32)len);
 		line.Trim();
 		if (line.FindFirst("data/deskbar/menu/") == 0) {
-			BString installedPath("/boot/system/");
+			BString installedPath(base);
+			installedPath << "/";
 			installedPath << line;
 			BEntry linkEntry(installedPath.String());
 			if (linkEntry.IsSymLink()) {
@@ -2792,7 +2795,8 @@ OfferDesktopIcon(const BString& name)
 	if (targetPath.Length() == 0) {
 		BString binaryPath = FindMainBinaryPath(listing);
 		if (binaryPath.Length() > 0) {
-			targetPath = "/boot/system/";
+			targetPath = base;
+			targetPath << "/";
 			targetPath << binaryPath;
 			int32 lastSlash = binaryPath.FindLast('/');
 			displayName = lastSlash >= 0
@@ -2800,7 +2804,46 @@ OfferDesktopIcon(const BString& name)
 		}
 	}
 
-	if (targetPath.Length() == 0)
+	if (packagePaths != NULL) {
+		// Every path of the package under apps/ and data/deskbar/menu/: a
+		// Desktop link that points at one of them belongs to it.
+		const char* q = listing.String();
+		while (*q != '\0') {
+			const char* nl = strchr(q, '\n');
+			size_t len = nl != NULL ? (size_t)(nl - q) : strlen(q);
+			BString line(q, (int32)len);
+			line.Trim();
+			if (line.FindFirst("apps/") == 0
+					|| line.FindFirst("data/deskbar/menu/") == 0) {
+				BString path(base);
+				path << "/" << line;
+				packagePaths->Add(path);
+			}
+			if (nl == NULL)
+				break;
+			q = nl + 1;
+		}
+	}
+	return targetPath.Length() > 0;
+}
+
+
+// After a successful install (never offered on uninstall), resolves the
+// package's own Desktop-worthy target and asks -- synchronously, from
+// this background job thread, the same way R InstallWizard asks its own
+// post-install question from its own job thread rather than the window's
+// -- whether to add it to the Desktop. Mirrors R InstallWizard's
+// post-install step (see its AGENTS.md/PackageTools.cpp LaunchTargets),
+// minus the system/home choice (R AppMarket only ever installs
+// system-wide) and the multi-entry list (every R* package here is a
+// single app, not a bundle).
+static void
+OfferDesktopIcon(const BString& name)
+{
+	BString displayName;
+	BString targetPath;
+	if (!ResolveDesktopTarget(name, "/boot/system", &displayName, &targetPath,
+			NULL))
 		return;
 
 	BString question = TF(kAddDesktopIconQuestion, displayName.String());
@@ -2818,6 +2861,129 @@ OfferDesktopIcon(const BString& name)
 	if (desktop.InitCheck() != B_OK || desktop.Contains(displayName.String()))
 		return;
 	desktop.CreateSymLink(displayName.String(), targetPath.String(), NULL);
+}
+
+// After an update (or a revert) of the given packages: re-creates every
+// Desktop link that belongs to one of them, at the package's current
+// target. A link records the path the app had when it was added; an update
+// can move the app (into a folder of its own, under another name), and
+// even where it does not, the link points at a file the update took away
+// and put back, which Tracker may keep showing as a broken link. A link
+// belongs to a package when it points at one of the package's apps/ or
+// Deskbar paths, or when it points nowhere and has the package's Desktop
+// name. The new link keeps the old one's attributes (Tracker's icon
+// position) and name.
+static void
+RefreshDesktopIcons(const BStringList& names, bool home)
+{
+	BPath desktopPath;
+	if (find_directory(B_DESKTOP_DIRECTORY, &desktopPath) != B_OK)
+		return;
+	BDirectory desktop(desktopPath.Path());
+	if (desktop.InitCheck() != B_OK)
+		return;
+	const char* base = home ? "/boot/home/config" : "/boot/system";
+
+	for (int32 i = 0; i < names.CountStrings(); i++) {
+		BString displayName, targetPath;
+		BStringList packagePaths;
+		if (!ResolveDesktopTarget(names.StringAt(i), base, &displayName,
+				&targetPath, &packagePaths))
+			continue;
+
+		// The links first: each one fixed is moved back into the Desktop,
+		// where reading on would meet it again.
+		std::vector<entry_ref> links;
+		desktop.Rewind();
+		BEntry entry;
+		while (desktop.GetNextEntry(&entry, false) == B_OK) {
+			entry_ref ref;
+			if (entry.IsSymLink() && entry.GetRef(&ref) == B_OK)
+				links.push_back(ref);
+		}
+		for (size_t l = 0; l < links.size(); l++) {
+			if (entry.SetTo(&links[l], false) != B_OK)
+				continue;
+			char linkName[B_FILE_NAME_LENGTH];
+			char linkTarget[B_PATH_NAME_LENGTH];
+			if (entry.GetName(linkName) != B_OK)
+				continue;
+			BPath linkPath;
+			if (entry.GetPath(&linkPath) != B_OK)
+				continue;
+			ssize_t length = readlink(linkPath.Path(), linkTarget,
+				sizeof(linkTarget) - 1);
+			if (length <= 0)
+				continue;
+			linkTarget[length] = '\0';
+
+			BEntry resolved(linkPath.Path(), true);
+			bool dangling = !resolved.Exists();
+			bool ours = packagePaths.HasString(linkTarget)
+				|| (dangling && displayName == linkName);
+			if (!ours)
+				continue;
+
+			// Tracker's attributes of the link (its place on the Desktop).
+			BMessage attributes;
+			{
+				BNode node(&entry);
+				char attrName[B_ATTR_NAME_LENGTH];
+				while (node.InitCheck() == B_OK
+						&& node.GetNextAttrName(attrName) == B_OK) {
+					attr_info info;
+					if (node.GetAttrInfo(attrName, &info) != B_OK
+							|| info.size > 65536)
+						continue;
+					char* data = new char[info.size > 0 ? info.size : 1];
+					if (node.ReadAttr(attrName, info.type, 0, data, info.size)
+							== info.size) {
+						BMessage one;
+						one.AddString("name", attrName);
+						one.AddInt32("type", (int32)info.type);
+						one.AddData("data", B_RAW_TYPE, data, info.size);
+						attributes.AddMessage("attr", &one);
+					}
+					delete[] data;
+				}
+			}
+
+			// The new link is made and given those attributes in the temp
+			// directory (on the boot volume too) and only then moved onto
+			// the Desktop: Tracker sees it arrive with its place already set.
+			BPath tempPath;
+			if (find_directory(B_SYSTEM_TEMP_DIRECTORY, &tempPath) != B_OK)
+				continue;
+			BDirectory tempDir(tempPath.Path());
+			BString tempName;
+			tempName.SetToFormat("rappmarket-link-%" B_PRId32 "-%" B_PRId32,
+				(int32)find_thread(NULL), i);
+			BEntry(&tempDir, tempName.String()).Remove();
+			BSymLink link;
+			if (tempDir.CreateSymLink(tempName.String(), targetPath.String(),
+					&link) != B_OK)
+				continue;
+			BNode node(&tempDir, tempName.String());
+			BMessage one;
+			for (int32 a = 0; node.InitCheck() == B_OK
+					&& attributes.FindMessage("attr", a, &one) == B_OK; a++) {
+				const char* attrName;
+				int32 type;
+				const void* data;
+				ssize_t size;
+				if (one.FindString("name", &attrName) == B_OK
+						&& one.FindInt32("type", &type) == B_OK
+						&& one.FindData("data", B_RAW_TYPE, &data, &size)
+							== B_OK)
+					node.WriteAttr(attrName, (type_code)type, 0, data, size);
+			}
+			node.Unset();
+			BEntry newEntry(&tempDir, tempName.String());
+			if (entry.Remove() != B_OK
+					|| newEntry.MoveTo(&desktop, linkName) != B_OK)
+				newEntry.Remove();
+		}
+	}
 }
 
 // rust_bin's own REQUIRES includes gcc, binutils, gcc_syslibs_devel and
@@ -3429,6 +3595,8 @@ InstallThreadFunc(void* data)
 
 	if (success && job->kind == kJobInstall && job->names.CountStrings() == 1)
 		OfferDesktopIcon(job->names.StringAt(0));
+	if (success && (job->kind == kJobUpdate || job->kind == kJobRevert))
+		RefreshDesktopIcons(job->names, job->home);
 
 	for (int32 i = 0; i < job->names.CountStrings(); i++)
 		done.AddString("name", job->names.StringAt(i));
